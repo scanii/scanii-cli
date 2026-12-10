@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
@@ -21,6 +22,7 @@ type progressTracker struct {
 	bar         *terminal.Progress
 	isDirectory bool
 	filesTotal  uint64
+	extraFiles  atomic.Uint64 // files found inside archives while the run goes
 	bytesTotal  uint64
 	name        string
 
@@ -50,11 +52,12 @@ func (t *progressTracker) label(filesDone uint64) string {
 	if !t.isDirectory {
 		return fmt.Sprintf("Uploading %s", t.name)
 	}
-	return fmt.Sprintf("Files %s/%s", terminal.FormatNumber(int64(filesDone)), terminal.FormatNumber(int64(t.filesTotal))) // #nosec G115 -- file counts, nowhere near MaxInt64
+	return fmt.Sprintf("Files %s/%s", terminal.FormatNumber(int64(filesDone)), terminal.FormatNumber(int64(t.filesTotal+t.extraFiles.Load()))) // #nosec G115 -- file counts, nowhere near MaxInt64
 }
 
-// addBytes records bytes written to the wire. It is called from one goroutine
-// per in-flight file.
+// addBytes records bytes written to the wire, and the size of each archive as
+// it is opened. It is called from one goroutine per in-flight file and from the
+// goroutine that reads archives.
 func (t *progressTracker) addBytes(n uint64) {
 	if t.bar == nil {
 		return
@@ -65,6 +68,11 @@ func (t *progressTracker) addBytes(n uint64) {
 	if !t.isDirectory && t.bar.Current() >= t.bytesTotal {
 		t.analyzing()
 	}
+}
+
+// addFiles grows the file total by the files an archive turned out to hold.
+func (t *progressTracker) addFiles(n uint64) {
+	t.extraFiles.Add(n)
 }
 
 // fileDone updates the file counter shown alongside the bar in directory mode.

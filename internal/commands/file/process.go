@@ -37,6 +37,7 @@ func processCommand(ctx context.Context, profile, metadata *string, perf *bool) 
 	concurrencyLimit := defaultConcurrency
 	ignoreHidden := false
 	var callback string
+	archiveFlags := newArchiveFlags()
 
 	cmd := &cobra.Command{
 		Use:        "process [flags] [path]",
@@ -46,14 +47,19 @@ func processCommand(ctx context.Context, profile, metadata *string, perf *bool) 
 		Long: `Process a local file synchronously. The file can be a single file or a directory.
 If a directory is provided, all files in the directory will be processed recursively.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			archive, err := archiveFlags.options(cmd)
+			if err != nil {
+				return err
+			}
 			parsedMetadata := extractMetadata(*metadata)
-			return process(ctx, *profile, args[0], parsedMetadata, concurrencyLimit, ignoreHidden, false, callback, *perf)
+			return process(ctx, *profile, args[0], parsedMetadata, concurrencyLimit, ignoreHidden, false, callback, archive, *perf)
 		},
 	}
 
 	cmd.PersistentFlags().StringVar(&callback, "callback", "", "Callback URL to be invoked when processing is complete")
 	cmd.PersistentFlags().IntVarP(&concurrencyLimit, "concurrency", "c", concurrencyLimit, "Number of concurrent requests to use")
 	cmd.PersistentFlags().BoolVarP(&ignoreHidden, "ignore-hidden", "i", false, "Ignore hidden files")
+	archiveFlags.register(cmd)
 
 	return cmd
 }
@@ -62,6 +68,7 @@ func asyncCommand(ctx context.Context, profile, metadata *string, perf *bool) *c
 	concurrencyLimit := defaultConcurrency
 	ignoreHidden := false
 	var callback string
+	archiveFlags := newArchiveFlags()
 
 	cmd := &cobra.Command{
 		Use:        "async [flags] [file]",
@@ -69,16 +76,66 @@ func asyncCommand(ctx context.Context, profile, metadata *string, perf *bool) *c
 		Args:       cobra.ExactArgs(1),
 		ArgAliases: []string{"file/directory"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			archive, err := archiveFlags.options(cmd)
+			if err != nil {
+				return err
+			}
 			parsedMetadata := extractMetadata(*metadata)
-			return process(ctx, *profile, args[0], parsedMetadata, concurrencyLimit, ignoreHidden, true, callback, *perf)
+			return process(ctx, *profile, args[0], parsedMetadata, concurrencyLimit, ignoreHidden, true, callback, archive, *perf)
 		},
 	}
 
 	cmd.PersistentFlags().StringVar(&callback, "callback", "", "Callback URL to be invoked when processing is complete")
 	cmd.PersistentFlags().IntVarP(&concurrencyLimit, "concurrency", "c", concurrencyLimit, "Number of concurrent requests to use")
 	cmd.PersistentFlags().BoolVarP(&ignoreHidden, "ignore-hidden", "i", false, "Ignore hidden files")
+	archiveFlags.register(cmd)
 
 	return cmd
+}
+
+// archiveFlags holds the flags that scan inside encrypted ZIPs.
+type archiveFlags struct {
+	password string
+	opts     archiveOptions
+}
+
+func newArchiveFlags() *archiveFlags {
+	return &archiveFlags{opts: defaultArchiveOptions("")}
+}
+
+func (a *archiveFlags) register(cmd *cobra.Command) {
+	flags := cmd.PersistentFlags()
+	flags.StringVar(&a.password, "archive-password", "", "Open every ZIP found with this password and scan its entries, decrypted in memory only")
+	flags.Int64Var(&a.opts.maxEntrySize, "max-entry-size", a.opts.maxEntrySize, "With --archive-password, the most bytes of one archive entry to read into memory; larger entries are reported as failures")
+	flags.IntVar(&a.opts.maxEntries, "max-archive-entries", a.opts.maxEntries, "With --archive-password, the most entries one archive may hold; an archive with more is reported as a failure")
+	flags.Int64Var(&a.opts.maxArchiveSize, "max-archive-size", a.opts.maxArchiveSize, "With --archive-password, the most decompressed bytes to read from one archive; an archive that expands to more is reported as a failure")
+	flags.Int64Var(&a.opts.memory, "archive-memory", a.opts.memory, "With --archive-password, the bytes of decrypted entries to hold in memory at once")
+}
+
+// options validates the flags of a command run.
+func (a *archiveFlags) options(cmd *cobra.Command) (archiveOptions, error) {
+	limits := []string{"max-entry-size", "max-archive-entries", "max-archive-size", "archive-memory"}
+	if a.password == "" {
+		for _, name := range limits {
+			if cmd.Flags().Changed(name) {
+				return archiveOptions{}, fmt.Errorf("--%s only applies with --archive-password", name)
+			}
+		}
+		return archiveOptions{}, nil
+	}
+	for name, v := range map[string]int64{
+		"max-entry-size":      a.opts.maxEntrySize,
+		"max-archive-entries": int64(a.opts.maxEntries),
+		"max-archive-size":    a.opts.maxArchiveSize,
+		"archive-memory":      a.opts.memory,
+	} {
+		if v <= 0 || v > flagLimit {
+			return archiveOptions{}, fmt.Errorf("--%s must be between 1 and %d", name, int64(flagLimit))
+		}
+	}
+	opts := a.opts
+	opts.password = a.password
+	return opts, nil
 }
 
 func process(
@@ -90,6 +147,7 @@ func process(
 	ignoreHidden bool,
 	async bool,
 	callback string,
+	archive archiveOptions,
 	perf bool,
 ) error {
 	// counters
@@ -159,11 +217,30 @@ func process(
 	var walkErr error
 	var walkMu sync.Mutex
 
-	fileChannel := make(chan string)
+	// Progress is measured in bytes handed to the transport rather than in files
+	// completed, so that a single large file — or a directory of a few of them —
+	// advances smoothly instead of flipping from 0 to 100%.
+	tracker := newProgressTracker(ctx, isDirectory, filesTotal, bytesTotal, filepath.Base(path))
+	defer tracker.stop()
+
+	// With --archive-password the totals above count the archives themselves: an
+	// archive's size on disk is credited to the bar when it is opened, and the
+	// files total grows by one for every entry past the first, since an archive
+	// stands for as many files as it holds. The bytes of the entries are not
+	// counted, they are only known once decrypted.
+	extraFiles := atomic.Uint64{}
+
+	fileChannel := make(chan workItem)
+	feed := newFeeder(ctx, archive, fileChannel)
+	feed.onItem = func() { filesStarted.Add(1) }
+	feed.onExtraItem = func() {
+		extraFiles.Add(1)
+		tracker.addFiles(1)
+	}
+	feed.onArchiveRead = tracker.addBytes
 	go func() {
-		_, err := fsWalker(path, ignoreHidden, func(filePath string, _ os.FileInfo) {
-			filesStarted.Add(1)
-			fileChannel <- filePath
+		_, err := fsWalker(path, ignoreHidden, func(filePath string, fi os.FileInfo) {
+			feed.feed(filePath, fi.Size())
 		})
 		if err != nil {
 			walkMu.Lock()
@@ -184,12 +261,6 @@ func process(
 	// results arrive from one goroutine per in-flight file, and a failure is
 	// reported in two writes — clearing the progress bar, then the message
 	var reportMu sync.Mutex
-
-	// Progress is measured in bytes handed to the transport rather than in files
-	// completed, so that a single large file — or a directory of a few of them —
-	// advances smoothly instead of flipping from 0 to 100%.
-	tracker := newProgressTracker(ctx, isDirectory, filesTotal, bytesTotal, filepath.Base(path))
-	defer tracker.stop()
 
 	startTime := time.Now()
 	fs, err := newService(p, concurrencyLimit)
@@ -233,7 +304,7 @@ func process(
 			findings.add(&result)
 		}
 		if isDirectory {
-			slog.Debug("progress", "files_started", filesStarted.Load(), "files_finished", filesFinished.Load(), "files_failed", filesFailed.Load(), "files_with_findings", filesWithFindings.Load(), "total_files", filesTotal)
+			slog.Debug("progress", "files_started", filesStarted.Load(), "files_finished", filesFinished.Load(), "files_failed", filesFailed.Load(), "files_with_findings", filesWithFindings.Load(), "total_files", filesTotal+extraFiles.Load())
 			tracker.fileDone(filesFinished.Load() + filesFailed.Load())
 		} else {
 			tracker.stop()
@@ -294,7 +365,7 @@ func process(
 		printFailures(failures.sorted())
 	}
 
-	return fmt.Errorf("%d of %d file(s) could not be processed", filesFailed.Load(), filesTotal)
+	return fmt.Errorf("%d of %d file(s) could not be processed", filesFailed.Load(), filesTotal+extraFiles.Load())
 }
 
 const (

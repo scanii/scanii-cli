@@ -1,6 +1,7 @@
 package file
 
 import (
+	"bytes"
 	"context"
 	sha1hash "crypto/sha1" //nolint:gosec
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
-	"path/filepath"
 
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
@@ -85,23 +85,42 @@ func (s *service) retrieve(ctx context.Context, id string) (*resultRecord, error
 
 // process is the main function that processes the files in the stream
 // an error is returned only in catastrophic situations, individual file errors are recorded in the resultRecord and passed to the consumer for handling
-func (s *service) process(ctx context.Context, stream chan string, opts processOptions, consumer consumer) error {
+func (s *service) process(ctx context.Context, stream chan workItem, opts processOptions, consumer consumer) error {
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(opts.maxConcurrency)
 
-	for path := range stream {
+	for item := range stream {
 		g.Go(func() error {
+			defer item.finish()
 
+			path := item.name
 			r := resultRecord{path: path}
 
-			fd, err := os.Open(path) // #nosec G304 -- a file the user asked sc to scan
-			if err != nil {
-				slog.Debug("could not open file", "path", path, "error", err.Error())
-				r.err = err
+			// an item that already failed upstream, an archive that would not open,
+			// has nothing to upload; it is reported like any other failed file
+			if item.err != nil {
+				slog.Debug("could not prepare file", "path", path, "error", item.err.Error())
+				r.err = item.err
 				consumer(r)
 				return nil
 			}
+
+			var src io.ReadCloser
+			if item.path != "" {
+				fd, err := os.Open(item.path) // #nosec G304 -- a file the user asked sc to scan
+				if err != nil {
+					slog.Debug("could not open file", "path", path, "error", err.Error())
+					r.err = err
+					consumer(r)
+					return nil
+				}
+				src = fd
+			} else {
+				src = io.NopCloser(bytes.NewReader(item.data))
+			}
+
+			metadata := item.mergeMetadata(opts.metadata)
 
 			type writerResult struct {
 				sha1 string
@@ -115,11 +134,12 @@ func (s *service) process(ctx context.Context, stream chan string, opts processO
 
 			go func() {
 				defer close(writeDone)
-				defer func() { _ = fd.Close() }()
+				defer func() { _ = src.Close() }()
 
 				sha1 := sha1hash.New() //nolint:gosec
-				fdAndShaReader := io.TeeReader(fd, sha1)
-				if opts.onBytes != nil {
+				fdAndShaReader := io.TeeReader(src, sha1)
+				// bytes held in memory were counted when their archive was opened
+				if opts.onBytes != nil && item.path != "" {
 					fdAndShaReader = &progressReader{reader: fdAndShaReader, onBytes: opts.onBytes}
 				}
 
@@ -128,7 +148,7 @@ func (s *service) process(ctx context.Context, stream chan string, opts processO
 					writeDone <- writerResult{err: fmt.Errorf("%s: %w", prefix, err)}
 				}
 
-				filePartWriter, err := mpb.CreateFormFile("file", filepath.Base(path))
+				filePartWriter, err := mpb.CreateFormFile("file", item.uploadName())
 				if err != nil {
 					sendErr("create form file", err)
 					return
@@ -139,7 +159,7 @@ func (s *service) process(ctx context.Context, stream chan string, opts processO
 					return
 				}
 
-				for k, v := range opts.metadata {
+				for k, v := range metadata {
 					if err = mpb.WriteField(fmt.Sprintf("metadata[%s]", k), v); err != nil {
 						sendErr("write metadata", err)
 						return
