@@ -231,24 +231,46 @@ sc files process --archive-password infected /path/to/samples
 sc files async --archive-password infected --max-entry-size 104857600 /path/to/sample.zip
 ```
 
-- A file is an archive if it starts with a ZIP local header (`PK\x03\x04`), whatever its name. Every
-  other file is uploaded as before. Without the flag a ZIP is uploaded as an ordinary file.
+- A file is an archive if it starts with a ZIP local header (`PK\x03\x04`), whatever its name. That
+  includes `.docx`, `.xlsx` and `.jar` files, which are expanded into their parts too. Every other
+  file is uploaded as before. Without the flag a ZIP is uploaded as an ordinary file.
 - ZipCrypto and WinZip AES (128, 192 and 256 bit) entries are supported. An unencrypted entry in the
-  archive is scanned too, and directories are skipped.
+  archive is scanned too. Directories without data are skipped, while a link, a device or a
+  "directory" entry that carries bytes is scanned like any other entry.
 - Entries are decrypted in memory and uploaded from there. Nothing is written to disk, no temporary
-  files and no extraction directory. At most `--concurrency` entries are held in memory at a time.
+  files and no extraction directory.
 - Each entry is reported as `archive.zip!path/in/archive`, in the results, the findings and the
   failures. The API is given the entry's base name as its filename, and the entry's metadata gets two
-  extra keys, `archive` (the archive's base name) and `entry` (the entry's name in the archive),
-  next to whatever `--metadata` sets.
-- `--max-entry-size` (bytes, default 268435456, 256 MiB) caps how much of one entry is read into memory,
-  and it is enforced on the decrypted bytes, not on the sizes the archive declares. An entry over the
-  cap is reported as a failure and not submitted, and the run goes on.
-- An archive the password does not open, or one that is corrupt, is reported as a single failure for
-  the archive. A wrong password on a WinZip AES archive makes `sc` stop reading it at the first entry. ZipCrypto has no reliable password check, so a wrong password there shows up as a read or checksum failure for each entry. An entry whose header declares a size larger than the archive or `--max-entry-size` is rejected before it is read.
-- Progress counts the archives on disk: an archive's size is credited when it is opened, and the file
-  count grows by the entries it holds. The bytes of the entries are not part of the bar's total.
-- `--max-entry-size` without `--archive-password` is an error. Nested archives are not expanded.
+  extra keys, `archive` (the archive's base name) and `entry` (the entry's name in the archive, cut to
+  512 bytes), next to whatever `--metadata` sets. If `--metadata` sets `archive` or `entry` itself, the
+  archive's values win for the entries of an archive. Control characters and bidirectional overrides in
+  names are replaced with `?`.
+- An archive the password does not open, or one that is corrupt or malformed, is reported as a single
+  failure for the archive, and the run goes on. A wrong password on a WinZip AES archive makes `sc` stop
+  reading it at the first entry. ZipCrypto has no reliable password check, so a wrong password there
+  shows up as a read or checksum failure for each entry. An entry that fails to decrypt or decode is a
+  failure for that entry only.
+
+Limits, which apply only with `--archive-password` (passing one without it is an error):
+
+| Flag | Default | What it bounds |
+| --- | --- | --- |
+| `--max-entry-size` | 134217728 (128 MiB) | Decrypted bytes of one entry. An entry over it is a failure and is not submitted. The limit is enforced on the bytes read, not on the sizes the archive declares. |
+| `--max-archive-entries` | 10000 | Entries in one archive. An archive with more is one failure and is not expanded. |
+| `--max-archive-size` | 4294967296 (4 GiB) | Decompressed bytes read from one archive, over all its entries. Past it the archive is one failure and reading stops. This is what stops an archive whose entries overlap, so that a few KiB expand into gigabytes. |
+| `--archive-memory` | 1073741824 (1 GiB) | Decrypted bytes held in memory at once, across all archives and uploads in flight. |
+
+Memory: an entry reserves its declared size, capped at `--max-entry-size`, from the `--archive-memory`
+budget before it is read, and gives it back when its upload is over, so reading waits while uploads
+catch up. An entry larger than the whole budget is read alone. The declared size is not trusted, so an
+entry that turns out larger than declared is read first and accounted afterwards: the worst case is about
+`--archive-memory` plus one more `--max-entry-size`, and a buffer can briefly be a little larger than the
+bytes it holds, so plan for up to twice that. Archives are read one at a time, by a single goroutine,
+while uploads run `--concurrency` at a time.
+
+Progress counts the archives on disk: an archive's size is credited when it is opened, and the file
+count grows by the entries it holds. The bytes of the entries are not part of the bar's total. Nested
+archives are not expanded.
 
 ## Files with findings
 

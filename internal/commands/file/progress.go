@@ -55,8 +55,9 @@ func (t *progressTracker) label(filesDone uint64) string {
 	return fmt.Sprintf("Files %s/%s", terminal.FormatNumber(int64(filesDone)), terminal.FormatNumber(int64(t.filesTotal+t.extraFiles.Load()))) // #nosec G115 -- file counts, nowhere near MaxInt64
 }
 
-// addBytes records bytes written to the wire. It is called from one goroutine
-// per in-flight file.
+// addBytes records bytes written to the wire, and the size of each archive as
+// it is opened. It is called from one goroutine per in-flight file and from the
+// goroutine that reads archives.
 func (t *progressTracker) addBytes(n uint64) {
 	if t.bar == nil {
 		return

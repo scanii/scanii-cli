@@ -2,10 +2,8 @@ package file
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,8 +37,7 @@ func processCommand(ctx context.Context, profile, metadata *string, perf *bool) 
 	concurrencyLimit := defaultConcurrency
 	ignoreHidden := false
 	var callback string
-	var archivePassword string
-	maxEntrySize := int64(defaultMaxEntrySize)
+	archiveFlags := newArchiveFlags()
 
 	cmd := &cobra.Command{
 		Use:        "process [flags] [path]",
@@ -50,7 +47,7 @@ func processCommand(ctx context.Context, profile, metadata *string, perf *bool) 
 		Long: `Process a local file synchronously. The file can be a single file or a directory.
 If a directory is provided, all files in the directory will be processed recursively.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			archive, err := archiveFlags(cmd, archivePassword, maxEntrySize)
+			archive, err := archiveFlags.options(cmd)
 			if err != nil {
 				return err
 			}
@@ -62,7 +59,7 @@ If a directory is provided, all files in the directory will be processed recursi
 	cmd.PersistentFlags().StringVar(&callback, "callback", "", "Callback URL to be invoked when processing is complete")
 	cmd.PersistentFlags().IntVarP(&concurrencyLimit, "concurrency", "c", concurrencyLimit, "Number of concurrent requests to use")
 	cmd.PersistentFlags().BoolVarP(&ignoreHidden, "ignore-hidden", "i", false, "Ignore hidden files")
-	addArchiveFlags(cmd, &archivePassword, &maxEntrySize)
+	archiveFlags.register(cmd)
 
 	return cmd
 }
@@ -71,8 +68,7 @@ func asyncCommand(ctx context.Context, profile, metadata *string, perf *bool) *c
 	concurrencyLimit := defaultConcurrency
 	ignoreHidden := false
 	var callback string
-	var archivePassword string
-	maxEntrySize := int64(defaultMaxEntrySize)
+	archiveFlags := newArchiveFlags()
 
 	cmd := &cobra.Command{
 		Use:        "async [flags] [file]",
@@ -80,7 +76,7 @@ func asyncCommand(ctx context.Context, profile, metadata *string, perf *bool) *c
 		Args:       cobra.ExactArgs(1),
 		ArgAliases: []string{"file/directory"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			archive, err := archiveFlags(cmd, archivePassword, maxEntrySize)
+			archive, err := archiveFlags.options(cmd)
 			if err != nil {
 				return err
 			}
@@ -92,29 +88,54 @@ func asyncCommand(ctx context.Context, profile, metadata *string, perf *bool) *c
 	cmd.PersistentFlags().StringVar(&callback, "callback", "", "Callback URL to be invoked when processing is complete")
 	cmd.PersistentFlags().IntVarP(&concurrencyLimit, "concurrency", "c", concurrencyLimit, "Number of concurrent requests to use")
 	cmd.PersistentFlags().BoolVarP(&ignoreHidden, "ignore-hidden", "i", false, "Ignore hidden files")
-	addArchiveFlags(cmd, &archivePassword, &maxEntrySize)
+	archiveFlags.register(cmd)
 
 	return cmd
 }
 
-// addArchiveFlags registers the flags that scan inside encrypted ZIPs.
-func addArchiveFlags(cmd *cobra.Command, password *string, maxEntrySize *int64) {
-	cmd.PersistentFlags().StringVar(password, "archive-password", "", "Open every ZIP found with this password and scan its entries, decrypted in memory only")
-	cmd.PersistentFlags().Int64Var(maxEntrySize, "max-entry-size", *maxEntrySize, "With --archive-password, the most bytes of one archive entry to read into memory; larger entries are reported as failures")
+// archiveFlags holds the flags that scan inside encrypted ZIPs.
+type archiveFlags struct {
+	password string
+	opts     archiveOptions
 }
 
-// archiveFlags validates the archive flags of a command run.
-func archiveFlags(cmd *cobra.Command, password string, maxEntrySize int64) (archiveOptions, error) {
-	if password == "" {
-		if cmd.Flags().Changed("max-entry-size") {
-			return archiveOptions{}, errors.New("--max-entry-size only applies with --archive-password")
+func newArchiveFlags() *archiveFlags {
+	return &archiveFlags{opts: defaultArchiveOptions("")}
+}
+
+func (a *archiveFlags) register(cmd *cobra.Command) {
+	flags := cmd.PersistentFlags()
+	flags.StringVar(&a.password, "archive-password", "", "Open every ZIP found with this password and scan its entries, decrypted in memory only")
+	flags.Int64Var(&a.opts.maxEntrySize, "max-entry-size", a.opts.maxEntrySize, "With --archive-password, the most bytes of one archive entry to read into memory; larger entries are reported as failures")
+	flags.IntVar(&a.opts.maxEntries, "max-archive-entries", a.opts.maxEntries, "With --archive-password, the most entries one archive may hold; an archive with more is reported as a failure")
+	flags.Int64Var(&a.opts.maxArchiveSize, "max-archive-size", a.opts.maxArchiveSize, "With --archive-password, the most decompressed bytes to read from one archive; an archive that expands to more is reported as a failure")
+	flags.Int64Var(&a.opts.memory, "archive-memory", a.opts.memory, "With --archive-password, the bytes of decrypted entries to hold in memory at once")
+}
+
+// options validates the flags of a command run.
+func (a *archiveFlags) options(cmd *cobra.Command) (archiveOptions, error) {
+	limits := []string{"max-entry-size", "max-archive-entries", "max-archive-size", "archive-memory"}
+	if a.password == "" {
+		for _, name := range limits {
+			if cmd.Flags().Changed(name) {
+				return archiveOptions{}, fmt.Errorf("--%s only applies with --archive-password", name)
+			}
 		}
 		return archiveOptions{}, nil
 	}
-	if maxEntrySize <= 0 || maxEntrySize == math.MaxInt64 {
-		return archiveOptions{}, fmt.Errorf("--max-entry-size must be between 1 and %d", int64(math.MaxInt64)-1)
+	for name, v := range map[string]int64{
+		"max-entry-size":      a.opts.maxEntrySize,
+		"max-archive-entries": int64(a.opts.maxEntries),
+		"max-archive-size":    a.opts.maxArchiveSize,
+		"archive-memory":      a.opts.memory,
+	} {
+		if v <= 0 || v > flagLimit {
+			return archiveOptions{}, fmt.Errorf("--%s must be between 1 and %d", name, int64(flagLimit))
+		}
 	}
-	return archiveOptions{password: password, maxEntrySize: maxEntrySize}, nil
+	opts := a.opts
+	opts.password = a.password
+	return opts, nil
 }
 
 func process(
@@ -210,7 +231,7 @@ func process(
 	extraFiles := atomic.Uint64{}
 
 	fileChannel := make(chan workItem)
-	feed := newFeeder(archive, concurrencyLimit, fileChannel)
+	feed := newFeeder(ctx, archive, fileChannel)
 	feed.onItem = func() { filesStarted.Add(1) }
 	feed.onExtraItem = func() {
 		extraFiles.Add(1)

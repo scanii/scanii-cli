@@ -4,7 +4,7 @@
 
 ### Added
 
-- `--archive-password` on `sc files process` and `sc files async`. Every ZIP found, recognized by its first bytes, is opened with the password (ZipCrypto and WinZip AES) and each entry is scanned as its own file, reported as `archive.zip!path/in/archive` with `archive` and `entry` metadata added to the one set by `--metadata`. Entries are decrypted in memory only and never written to disk. `--max-entry-size` (default 256 MiB) bounds how much of an entry is read, and an entry over it, or an archive the password does not open, is reported as a failure. Without the flag nothing changes. See issue #113.
+- `--archive-password` on `sc files process` and `sc files async`. Every ZIP found, recognized by its first bytes, is opened with the password (ZipCrypto and WinZip AES) and each entry is scanned as its own file, reported as `archive.zip!path/in/archive` with `archive` and `entry` metadata added to the one set by `--metadata`. Entries are decrypted in memory only and never written to disk. `--max-entry-size` (default 128 MiB), `--max-archive-entries` (default 10000), `--max-archive-size` (default 4 GiB of decompressed bytes) and `--archive-memory` (default 1 GiB of decrypted entries held at once) bound the work, and an entry or archive over a limit, or an archive the password does not open or that is malformed, is reported as a failure. Without the flag nothing changes. See issue #113.
 
 ## [1.13.0]
 

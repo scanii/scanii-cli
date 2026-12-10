@@ -1,8 +1,11 @@
 package file
 
 import (
+	stdzip "archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,7 +71,7 @@ func runWalk(t *testing.T, root string, archive archiveOptions, concurrency int,
 	}
 
 	stream := make(chan workItem)
-	feed := newFeeder(archive, concurrency, stream)
+	feed := newFeeder(context.Background(), archive, stream)
 	go func() {
 		defer close(stream)
 		if _, err := fsWalker(root, false, func(p string, fi os.FileInfo) { feed.feed(p, fi.Size()) }); err != nil {
@@ -94,9 +97,7 @@ func runWalk(t *testing.T, root string, archive archiveOptions, concurrency int,
 	return results
 }
 
-func testArchiveOptions() archiveOptions {
-	return archiveOptions{password: testArchivePassword, maxEntrySize: defaultMaxEntrySize}
-}
+func testArchiveOptions() archiveOptions { return defaultArchiveOptions(testArchivePassword) }
 
 func TestArchiveEntriesAreSubmitted(t *testing.T) {
 	for name, method := range map[string]zip.EncryptionMethod{
@@ -278,9 +279,10 @@ func TestArchiveWithoutPasswordIsAPlainFile(t *testing.T) {
 	}
 }
 
-// TestArchiveHoldsAtMostConcurrencyEntries checks the slots: with N of them and
-// uploads held back, the feeder must stop after N entries instead of reading on.
-func TestArchiveHoldsAtMostConcurrencyEntries(t *testing.T) {
+// TestArchiveMemoryBudgetHoldsTheFeederBack checks the budget: with room for
+// two entries and uploads held back, the feeder must stop after two entries
+// instead of reading on, and a release lets exactly the next one through.
+func TestArchiveMemoryBudgetHoldsTheFeederBack(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "a.zip")
 	var entries []zipEntry
@@ -289,9 +291,10 @@ func TestArchiveHoldsAtMostConcurrencyEntries(t *testing.T) {
 	}
 	writeZip(t, archive, entries...)
 
-	const concurrency = 2
-	stream := make(chan workItem, 10) // roomy, so only the slots can hold the feeder back
-	feed := newFeeder(testArchiveOptions(), concurrency, stream)
+	opts := testArchiveOptions()
+	opts.memory = 2 * (7 + entryMemOverhead) // an entry weighs its bytes plus the overhead
+	stream := make(chan workItem, 10)        // roomy, so only the budget can hold the feeder back
+	feed := newFeeder(context.Background(), opts, stream)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -308,13 +311,294 @@ func TestArchiveHoldsAtMostConcurrencyEntries(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	// releasing one slot lets exactly the next entry through
 	first.finish()
 	select {
 	case <-stream:
 	case <-time.After(5 * time.Second):
-		t.Fatal("releasing a slot did not let the next entry through")
+		t.Fatal("releasing an entry did not let the next one through")
 	}
+}
+
+func TestArchiveEntryBiggerThanTheBudgetStillWorks(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.zip")
+	content := make([]byte, 10<<10)
+	for i := range content {
+		content[i] = byte(i*7 + i/251)
+	}
+	writeZip(t, archive, zipEntry{name: "big.bin", content: content, method: zip.AES256Encryption})
+
+	opts := testArchiveOptions()
+	opts.memory = entryMemOverhead + 100
+	results := runWalk(t, dir, opts, 1, false)
+	if len(results) != 1 || results[0].err != nil || results[0].contentLength != uint64(len(content)) {
+		t.Fatalf("expected the entry to upload alone, got %+v", results)
+	}
+}
+
+// TestServiceReleasesItemsOnUploadError guards the budget against leaking: an
+// item that fails must still give its memory back.
+func TestServiceReleasesItemsOnUploadError(t *testing.T) {
+	for _, async := range []bool{false, true} {
+		svc := newTestServiceWithBadCredentials(t)
+		released := 0
+		var mu sync.Mutex
+		release := func() { mu.Lock(); released++; mu.Unlock() }
+
+		stream := make(chan workItem, 3)
+		stream <- workItem{name: "a.zip!x.txt", data: []byte("rejected by the api"), filename: "x.txt", release: release}
+		stream <- workItem{name: "gone", path: "testdata/does_not_exist.txt", release: release}
+		stream <- workItem{name: "a.zip", err: errors.New("could not open archive"), release: release}
+		close(stream)
+
+		var failed int
+		err := svc.process(context.Background(), stream, processOptions{maxConcurrency: 1, async: async}, func(r resultRecord) {
+			mu.Lock()
+			defer mu.Unlock()
+			if r.err != nil {
+				failed++
+			}
+		})
+		if err != nil {
+			t.Fatalf("process failed: %s", err)
+		}
+		if released != 3 || failed != 3 {
+			t.Fatalf("async=%v: expected 3 failures and 3 releases, got %d and %d", async, failed, released)
+		}
+	}
+}
+
+func TestArchiveStopsWhenCancelled(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.zip")
+	writeZip(t, archive,
+		zipEntry{name: "1.txt", content: []byte("one"), method: zip.AES256Encryption},
+		zipEntry{name: "2.txt", content: []byte("two"), method: zip.AES256Encryption},
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := make(chan workItem) // nobody reads it
+	feed := newFeeder(ctx, testArchiveOptions(), stream)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		feed.expand(archive, 0)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the feeder kept going after the run was cancelled")
+	}
+}
+
+func TestArchiveLimits(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.zip")
+	writeZip(t, archive,
+		zipEntry{name: "1.txt", content: []byte("0123456789"), method: zip.AES256Encryption},
+		zipEntry{name: "2.txt", content: []byte("0123456789"), method: zip.AES256Encryption},
+		zipEntry{name: "3.txt", content: []byte("0123456789"), method: zip.AES256Encryption},
+	)
+
+	t.Run("entries", func(t *testing.T) {
+		opts := testArchiveOptions()
+		opts.maxEntries = 2
+		results := runWalk(t, dir, opts, 2, false)
+		if len(results) != 1 || results[0].path != archive || results[0].err == nil || !strings.Contains(results[0].err.Error(), "--max-archive-entries") {
+			t.Fatalf("expected one failure for the archive, got %+v", results)
+		}
+	})
+
+	t.Run("size", func(t *testing.T) {
+		opts := testArchiveOptions()
+		opts.maxArchiveSize = 20
+		results := runWalk(t, dir, opts, 2, false)
+		if len(results) != 3 {
+			t.Fatalf("expected two entries and one failure for the archive, got %+v", results)
+		}
+		if r := results[0]; r.path != archive || r.err == nil || !strings.Contains(r.err.Error(), "--max-archive-size") {
+			t.Fatalf("expected the archive to fail, got %+v", r)
+		}
+		for _, r := range results[1:] {
+			if r.err != nil {
+				t.Fatalf("%s: expected the entries before the limit to upload, got %s", r.path, r.err)
+			}
+		}
+	})
+}
+
+// TestArchiveMalformedHeadersDoNotCrash covers what the library panics on: a
+// WinZip AES extra field that stops short.
+func TestArchiveMalformedHeadersDoNotCrash(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.zip")
+
+	var buf bytes.Buffer
+	zw := stdzip.NewWriter(&buf)
+	w, err := zw.CreateHeader(&stdzip.FileHeader{Name: "x", Method: stdzip.Store, Extra: []byte{0x01, 0x99, 0x00, 0x00}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("hi"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	results := runWalk(t, dir, testArchiveOptions(), 2, false)
+	if len(results) != 1 || results[0].path != archive || results[0].err == nil {
+		t.Fatalf("expected one failure for the malformed archive, got %+v", results)
+	}
+}
+
+func TestGuardTurnsPanicsIntoErrors(t *testing.T) {
+	if err := guard(func() error { var s []int; _ = s[3]; return nil }); err == nil {
+		t.Fatal("expected the panic to become an error")
+	}
+}
+
+func TestArchiveCorruptAESEntryIsOneEntryFailure(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.zip")
+	writeZip(t, archive,
+		zipEntry{name: "x.txt", content: []byte("one"), method: zip.AES256Encryption},
+		zipEntry{name: "y.txt", content: []byte("two"), method: zip.AES256Encryption},
+	)
+	raw, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// local header, name, the AES extra field, salt and password verifier, then the data
+	raw[30+len("x.txt")+11+16+2] ^= 0xff
+	if err := os.WriteFile(archive, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	results := runWalk(t, dir, testArchiveOptions(), 2, false)
+	if len(results) != 2 || results[0].path != archive+"!x.txt" || results[0].err == nil || results[1].err != nil {
+		t.Fatalf("expected x.txt to fail and y.txt to upload, got %+v", results)
+	}
+}
+
+// TestArchiveZipCryptoWrongPassword pins what a wrong password does to
+// ZipCrypto: the library does not check the password, so there is no single
+// failure for the archive, and every entry fails on its own while decoding.
+func TestArchiveZipCryptoWrongPassword(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.zip")
+	writeZip(t, archive,
+		zipEntry{name: "x.txt", content: bytes.Repeat([]byte("one "), 50), method: zip.StandardEncryption},
+		zipEntry{name: "y.txt", content: bytes.Repeat([]byte("two "), 50), method: zip.StandardEncryption},
+		zipEntry{name: "z.txt", content: bytes.Repeat([]byte("three "), 50), method: zip.StandardEncryption},
+	)
+
+	opts := testArchiveOptions()
+	opts.password = "not-the-password"
+	results := runWalk(t, dir, opts, 2, false)
+	if len(results) != 3 {
+		t.Fatalf("expected a failure per entry, got %+v", results)
+	}
+	for _, r := range results {
+		if r.err == nil || r.id != "" || !strings.HasPrefix(r.path, archive+"!") {
+			t.Fatalf("expected %s to fail without being submitted, got %+v", r.path, r)
+		}
+	}
+}
+
+func TestArchiveNonRegularEntriesWithDataAreScanned(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.zip")
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	link := &zip.FileHeader{Name: "link", Method: zip.Store}
+	link.SetMode(os.ModeSymlink | 0777)
+	w, err := zw.CreateHeader(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("target"))
+	dirWithData, err := zw.Create("folder/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = dirWithData.Write([]byte("bytes in a directory"))
+	if _, err := zw.Create("empty-folder/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	results := runWalk(t, dir, testArchiveOptions(), 2, false)
+	var got []string
+	for _, r := range results {
+		got = append(got, strings.TrimPrefix(r.path, archive+"!"))
+	}
+	if !slices.Equal(got, []string{"folder/", "link"}) {
+		t.Fatalf("expected the link and the directory with data to be scanned, got %v (%+v)", got, results)
+	}
+}
+
+// patchCompressedSize sets the compressed size the first local header and the
+// first central header of an archive declare.
+func patchCompressedSize(raw []byte, size uint32) {
+	for _, off := range []int{18, bytes.Index(raw, []byte("PK\x01\x02")) + 20} {
+		binary.LittleEndian.PutUint32(raw[off:], size)
+	}
+}
+
+// TestArchiveLyingHeaderIsBounded gives a ZipCrypto entry a header that
+// declares a huge compressed size, which the library would allocate before any
+// limit applied. It must fail as too large, both when the size exceeds the
+// archive and when it only exceeds the entry limit.
+func TestArchiveLyingHeaderIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.zip")
+	writeZip(t, archive, zipEntry{name: "x.txt", content: []byte("harmless"), method: zip.StandardEncryption})
+
+	raw, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchCompressedSize(raw, 1<<30)
+
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := testArchiveOptions()
+
+	t.Run("larger than the archive", func(t *testing.T) {
+		if _, _, err := readEntry(zr.File[0], opts, int64(len(raw)), 0); !errors.Is(err, errEntryTooLarge) {
+			t.Fatalf("expected errEntryTooLarge, got %v", err)
+		}
+	})
+
+	t.Run("larger than the entry limit", func(t *testing.T) {
+		// the archive is claimed to be huge, so only the entry limit can object
+		opts.maxEntrySize = 64
+		if _, _, err := readEntry(zr.File[0], opts, 1<<40, 0); !errors.Is(err, errEntryTooLarge) {
+			t.Fatalf("expected errEntryTooLarge, got %v", err)
+		}
+	})
+
+	t.Run("through the feeder", func(t *testing.T) {
+		if err := os.WriteFile(archive, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		results := runWalk(t, dir, testArchiveOptions(), 1, false)
+		if len(results) != 1 || !errors.Is(results[0].err, errEntryTooLarge) {
+			t.Fatalf("expected the lying entry to fail as too large, got %+v", results)
+		}
+	})
 }
 
 func TestEntryFilename(t *testing.T) {
@@ -335,6 +619,22 @@ func TestDisplayNameDropsControlCharacters(t *testing.T) {
 	if got := displayName("a\x1b[31mred\nb.txt"); got != "a?[31mred?b.txt" {
 		t.Fatalf("unexpected display name %q", got)
 	}
+	// a right-to-left override makes "exe.txt" read as "txt.exe"
+	if got := displayName("evil\u202etxt.exe"); got != "evil?txt.exe" {
+		t.Fatalf("unexpected display name %q", got)
+	}
+	if got := entryFilename("dir/evil\u202etxt.exe"); got != "evil?txt.exe" {
+		t.Fatalf("unexpected filename %q", got)
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	if got := truncate("héllo", 2); got != "h" {
+		t.Fatalf("expected a cut before the split character, got %q", got)
+	}
+	if got := truncate("short", 10); got != "short" {
+		t.Fatalf("unexpected %q", got)
+	}
 }
 
 func TestHasZipMagic(t *testing.T) {
@@ -352,57 +652,32 @@ func TestHasZipMagic(t *testing.T) {
 }
 
 func TestArchiveFlags(t *testing.T) {
-	newCmd := func(args ...string) *cobra.Command {
-		var password string
-		size := int64(defaultMaxEntrySize)
+	parse := func(args ...string) (archiveOptions, error) {
+		flags := newArchiveFlags()
 		cmd := &cobra.Command{Use: "x", RunE: func(*cobra.Command, []string) error { return nil }}
-		addArchiveFlags(cmd, &password, &size)
+		flags.register(cmd)
 		if err := cmd.ParseFlags(args); err != nil {
 			t.Fatal(err)
 		}
-		return cmd
-	}
-	archive := func(cmd *cobra.Command) (archiveOptions, error) {
-		pw, _ := cmd.Flags().GetString("archive-password")
-		size, _ := cmd.Flags().GetInt64("max-entry-size")
-		return archiveFlags(cmd, pw, size)
+		return flags.options(cmd)
 	}
 
-	if got, err := archive(newCmd()); err != nil || got.enabled() {
+	if got, err := parse(); err != nil || got.enabled() {
 		t.Fatalf("no flags should leave archives alone, got %+v, %v", got, err)
 	}
-	if got, err := archive(newCmd("--archive-password", "infected")); err != nil || got.maxEntrySize != defaultMaxEntrySize || !got.enabled() {
-		t.Fatalf("expected the default max entry size, got %+v, %v", got, err)
+	got, err := parse("--archive-password", "infected")
+	if err != nil || !got.enabled() || got != defaultArchiveOptions("infected") {
+		t.Fatalf("expected the defaults, got %+v, %v", got, err)
 	}
-	if _, err := archive(newCmd("--max-entry-size", "10")); err == nil {
-		t.Fatal("--max-entry-size without a password should be rejected")
+	if got.maxEntrySize != 128<<20 || got.memory != 1<<30 || got.maxEntries != 10000 || got.maxArchiveSize != 4<<30 {
+		t.Fatalf("unexpected defaults %+v", got)
 	}
-	if _, err := archive(newCmd("--archive-password", "infected", "--max-entry-size", "0")); err == nil {
-		t.Fatal("a zero --max-entry-size should be rejected")
-	}
-}
-
-// TestArchiveLyingHeaderIsBounded patches the compressed size of a ZipCrypto
-// entry to a huge value; the entry must fail without being allocated.
-func TestArchiveLyingHeaderIsBounded(t *testing.T) {
-	dir := t.TempDir()
-	archive := filepath.Join(dir, "a.zip")
-	writeZip(t, archive, zipEntry{name: "x.txt", content: []byte("harmless"), method: zip.StandardEncryption})
-
-	raw, err := os.ReadFile(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// the compressed size sits at offset 18 of the local header and 20 of the central one
-	for _, off := range []int{18, bytes.Index(raw, []byte("PK\x01\x02")) + 20} {
-		raw[off], raw[off+1], raw[off+2], raw[off+3] = 0, 0, 0, 0x40 // 1 GiB
-	}
-	if err := os.WriteFile(archive, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	results := runWalk(t, dir, testArchiveOptions(), 1, false)
-	if len(results) != 1 || results[0].err == nil {
-		t.Fatalf("expected the lying entry to fail, got %+v", results)
+	for _, name := range []string{"max-entry-size", "max-archive-entries", "max-archive-size", "archive-memory"} {
+		if _, err := parse("--"+name, "10"); err == nil {
+			t.Fatalf("--%s without a password should be rejected", name)
+		}
+		if _, err := parse("--archive-password", "infected", "--"+name, "0"); err == nil {
+			t.Fatalf("a zero --%s should be rejected", name)
+		}
 	}
 }
