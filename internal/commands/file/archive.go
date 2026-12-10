@@ -375,7 +375,9 @@ func readEntry(zf *zip.File, opts archiveOptions, archiveSize int64, hint int) (
 		defer func() { _ = rc.Close() }()
 
 		var buf bytes.Buffer
-		buf.Grow(max(hint, 0))
+		// room for ReadFrom's final probe for EOF, so an entry of exactly hint
+		// bytes does not double the buffer behind the budget's back
+		buf.Grow(max(hint, 0) + bytes.MinRead)
 		n, err := buf.ReadFrom(io.LimitReader(rc, opts.maxEntrySize+1))
 		read = n
 		if err != nil {

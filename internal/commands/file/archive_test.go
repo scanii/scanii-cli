@@ -294,11 +294,25 @@ func TestArchiveMemoryBudgetHoldsTheFeederBack(t *testing.T) {
 	opts := testArchiveOptions()
 	opts.memory = 2 * (7 + entryMemOverhead) // an entry weighs its bytes plus the overhead
 	stream := make(chan workItem, 10)        // roomy, so only the budget can hold the feeder back
-	feed := newFeeder(context.Background(), opts, stream)
+	ctx, cancel := context.WithCancel(t.Context())
+	feed := newFeeder(ctx, opts, stream)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		feed.expand(archive, 0)
+	}()
+	// the feeder must let go of the archive before TempDir's cleanup removes it,
+	// which Windows refuses while the file is open
+	defer func() {
+		cancel()
+		for {
+			select {
+			case it := <-stream:
+				it.finish()
+			case <-done:
+				return
+			}
+		}
 	}()
 
 	first := <-stream
