@@ -24,8 +24,8 @@ func newTestService(t *testing.T) *service {
 func TestServiceProcessSyncSingleFile(t *testing.T) {
 	svc := newTestService(t)
 
-	stream := make(chan string, 1)
-	stream <- fakeMalwareSample
+	stream := make(chan workItem, 1)
+	stream <- pathItem(fakeMalwareSample)
 	close(stream)
 
 	var results []resultRecord
@@ -57,8 +57,8 @@ func TestServiceProcessSyncSingleFile(t *testing.T) {
 func TestServiceProcessAsyncSingleFile(t *testing.T) {
 	svc := newTestService(t)
 
-	stream := make(chan string, 1)
-	stream <- fakeMalwareSample
+	stream := make(chan workItem, 1)
+	stream <- pathItem(fakeMalwareSample)
 	close(stream)
 
 	var results []resultRecord
@@ -92,10 +92,10 @@ func TestServiceProcessAsyncSingleFile(t *testing.T) {
 func TestServiceProcessMultipleFiles(t *testing.T) {
 	svc := newTestService(t)
 
-	stream := make(chan string, 3)
-	stream <- fakeMalwareSample
-	stream <- fakeMalwareSample
-	stream <- fakeMalwareSample
+	stream := make(chan workItem, 3)
+	stream <- pathItem(fakeMalwareSample)
+	stream <- pathItem(fakeMalwareSample)
+	stream <- pathItem(fakeMalwareSample)
 	close(stream)
 
 	var results []resultRecord
@@ -125,8 +125,8 @@ func TestServiceProcessMultipleFiles(t *testing.T) {
 func TestServiceProcessNonExistentFile(t *testing.T) {
 	svc := newTestService(t)
 
-	stream := make(chan string, 1)
-	stream <- "testdata/does_not_exist.txt"
+	stream := make(chan workItem, 1)
+	stream <- pathItem("testdata/does_not_exist.txt")
 	close(stream)
 
 	var results []resultRecord
@@ -171,8 +171,8 @@ func TestServiceProcessAPIError(t *testing.T) {
 		t.Helper()
 		svc := newTestServiceWithBadCredentials(t)
 
-		stream := make(chan string, 1)
-		stream <- fakeMalwareSample
+		stream := make(chan workItem, 1)
+		stream <- pathItem(fakeMalwareSample)
 		close(stream)
 
 		var results []resultRecord
@@ -233,8 +233,8 @@ func TestServiceRetrieve(t *testing.T) {
 	svc := newTestService(t)
 
 	// first process a file to get an id
-	stream := make(chan string, 1)
-	stream <- fakeMalwareSample
+	stream := make(chan workItem, 1)
+	stream <- pathItem(fakeMalwareSample)
 	close(stream)
 
 	var results []resultRecord
@@ -269,8 +269,8 @@ func TestServiceRetrieveAsync(t *testing.T) {
 	svc := newTestService(t)
 
 	// process a file async
-	stream := make(chan string, 1)
-	stream <- fakeMalwareSample
+	stream := make(chan workItem, 1)
+	stream <- pathItem(fakeMalwareSample)
 	close(stream)
 
 	var results []resultRecord
@@ -301,8 +301,8 @@ func TestServiceRetrieveAsync(t *testing.T) {
 func TestServiceProcessReportsUploadedBytes(t *testing.T) {
 	svc := newTestService(t)
 
-	stream := make(chan string, 1)
-	stream <- fakeMalwareSample
+	stream := make(chan workItem, 1)
+	stream <- pathItem(fakeMalwareSample)
 	close(stream)
 
 	var reported atomic.Uint64
@@ -347,8 +347,8 @@ func TestServiceRecordsRequestDiagnostics(t *testing.T) {
 		{"async", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stream := make(chan string, 1)
-			stream <- fakeMalwareSample
+			stream := make(chan workItem, 1)
+			stream <- pathItem(fakeMalwareSample)
 			close(stream)
 
 			var results []resultRecord
@@ -396,9 +396,9 @@ func TestServicePoolsAConnectionPerConcurrentRequest(t *testing.T) {
 	run := func(t *testing.T) []resultRecord {
 		t.Helper()
 
-		stream := make(chan string, concurrency)
+		stream := make(chan workItem, concurrency)
 		for range concurrency {
-			stream <- fakeMalwareSample
+			stream <- pathItem(fakeMalwareSample)
 		}
 		close(stream)
 

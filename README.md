@@ -220,6 +220,36 @@ Using endpoint: api-us1.scanii.com and API key: mykey
 Processing recursive directory /path/to/directory with ~12 files | ~50.3 MB
 Files 12/12  [████████████████████████████████████████]  100% (50.3 MB/50.3 MB)
 
+### Encrypted ZIP archives
+
+Malware collections ship each sample in a ZIP encrypted with a well-known password such as
+`infected`, which the Scanii API cannot open. With `--archive-password`, `sc files process` and
+`sc files async` open every ZIP they meet with that password and scan its entries one by one:
+
+```shell
+sc files process --archive-password infected /path/to/samples
+sc files async --archive-password infected --max-entry-size 104857600 /path/to/sample.zip
+```
+
+- A file is an archive if it starts with a ZIP local header (`PK\x03\x04`), whatever its name. Every
+  other file is uploaded as before. Without the flag a ZIP is uploaded as an ordinary file.
+- ZipCrypto and WinZip AES (128, 192 and 256 bit) entries are supported. An unencrypted entry in the
+  archive is scanned too, and directories are skipped.
+- Entries are decrypted in memory and uploaded from there. Nothing is written to disk, no temporary
+  files and no extraction directory. At most `--concurrency` entries are held in memory at a time.
+- Each entry is reported as `archive.zip!path/in/archive`, in the results, the findings and the
+  failures. The API is given the entry's base name as its filename, and the entry's metadata gets two
+  extra keys, `archive` (the archive's base name) and `entry` (the entry's name in the archive),
+  next to whatever `--metadata` sets.
+- `--max-entry-size` (bytes, default 268435456, 256 MiB) caps how much of one entry is read into memory,
+  and it is enforced on the decrypted bytes, not on the sizes the archive declares. An entry over the
+  cap is reported as a failure and not submitted, and the run goes on.
+- An archive the password does not open, or one that is corrupt, is reported as a single failure for
+  the archive. A wrong password makes `sc` stop reading that archive at the first entry.
+- Progress counts the archives on disk: an archive's size is credited when it is opened, and the file
+  count grows by the entries it holds. The bytes of the entries are not part of the bar's total.
+- `--max-entry-size` without `--archive-password` is an error. Nested archives are not expanded.
+
 ## Files with findings
 
 # /path/to/directory/quarantine/sample.txt:
