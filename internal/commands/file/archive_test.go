@@ -381,3 +381,28 @@ func TestArchiveFlags(t *testing.T) {
 		t.Fatal("a zero --max-entry-size should be rejected")
 	}
 }
+
+// TestArchiveLyingHeaderIsBounded patches the compressed size of a ZipCrypto
+// entry to a huge value; the entry must fail without being allocated.
+func TestArchiveLyingHeaderIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "a.zip")
+	writeZip(t, archive, zipEntry{name: "x.txt", content: []byte("harmless"), method: zip.StandardEncryption})
+
+	raw, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the compressed size sits at offset 18 of the local header and 20 of the central one
+	for _, off := range []int{18, bytes.Index(raw, []byte("PK\x01\x02")) + 20} {
+		raw[off], raw[off+1], raw[off+2], raw[off+3] = 0, 0, 0, 0x40 // 1 GiB
+	}
+	if err := os.WriteFile(archive, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	results := runWalk(t, dir, testArchiveOptions(), 1, false)
+	if len(results) != 1 || results[0].err == nil {
+		t.Fatalf("expected the lying entry to fail, got %+v", results)
+	}
+}

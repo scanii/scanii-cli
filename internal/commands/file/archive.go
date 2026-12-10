@@ -175,7 +175,7 @@ func (f *feeder) expand(archivePath string, size int64) {
 		f.slots <- struct{}{}
 		release := func() { <-f.slots }
 
-		data, err := readEntry(zf, f.archive)
+		data, err := readEntry(zf, f.archive, size)
 		switch {
 		case errors.Is(err, zip.ErrPassword), errors.Is(err, zip.ErrAuthentication), errors.Is(err, zip.ErrDecryption):
 			// the next entry would fail the same way, one failure says it all
@@ -197,7 +197,7 @@ func (f *feeder) expand(archivePath string, size int64) {
 			name:     name,
 			data:     data,
 			filename: entryFilename(zf.Name),
-			metadata: map[string]string{"archive": archiveName, "entry": zf.Name},
+			metadata: map[string]string{"archive": archiveName, "entry": displayName(zf.Name)},
 			release:  release,
 		})
 	}
@@ -207,6 +207,10 @@ func (f *feeder) expand(archivePath string, size int64) {
 	}
 }
 
+// entryOverhead is the slack for what encryption and incompressible data add to
+// an entry's compressed size.
+const entryOverhead = 1024
+
 // errEntryTooLarge is the failure of an entry that decrypts to more than the
 // limit.
 var errEntryTooLarge = errors.New("entry is larger than --max-entry-size")
@@ -214,7 +218,19 @@ var errEntryTooLarge = errors.New("entry is larger than --max-entry-size")
 // readEntry decrypts and decompresses one entry into memory. The sizes the
 // archive declares are not trusted: an entry is read through a limit, so a
 // small archive that inflates into a lot of bytes cannot take the process with it.
-func readEntry(zf *zip.File, opts archiveOptions) ([]byte, error) {
+func readEntry(zf *zip.File, opts archiveOptions, archiveSize int64) (data []byte, err error) {
+	// The library sizes a buffer from the declared compressed size when it opens
+	// a ZipCrypto entry, before any limit applies, so a header that lies would
+	// cost gigabytes or panic. Nothing real is larger than the archive that
+	// holds it, or than the limit plus the few bytes of encryption overhead.
+	if declared := zf.CompressedSize64; (archiveSize > 0 && declared > uint64(archiveSize)) || declared > uint64(opts.maxEntrySize)+entryOverhead { // #nosec G115 -- both are non-negative
+		return nil, fmt.Errorf("%w (declared size %d bytes)", errEntryTooLarge, declared)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			data, err = nil, fmt.Errorf("could not read entry: %v", p)
+		}
+	}()
 	if zf.IsEncrypted() {
 		zf.SetPassword(opts.password)
 	}
@@ -224,7 +240,7 @@ func readEntry(zf *zip.File, opts archiveOptions) ([]byte, error) {
 	}
 	defer func() { _ = rc.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(rc, opts.maxEntrySize+1))
+	data, err = io.ReadAll(io.LimitReader(rc, opts.maxEntrySize+1))
 	if err != nil {
 		return nil, err
 	}

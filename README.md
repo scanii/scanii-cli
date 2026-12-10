@@ -245,7 +245,7 @@ sc files async --archive-password infected --max-entry-size 104857600 /path/to/s
   and it is enforced on the decrypted bytes, not on the sizes the archive declares. An entry over the
   cap is reported as a failure and not submitted, and the run goes on.
 - An archive the password does not open, or one that is corrupt, is reported as a single failure for
-  the archive. A wrong password makes `sc` stop reading that archive at the first entry.
+  the archive. A wrong password on a WinZip AES archive makes `sc` stop reading it at the first entry. ZipCrypto has no reliable password check, so a wrong password there shows up as a read or checksum failure for each entry. An entry whose header declares a size larger than the archive or `--max-entry-size` is rejected before it is read.
 - Progress counts the archives on disk: an archive's size is credited when it is opened, and the file
   count grows by the entries it holds. The bytes of the entries are not part of the bar's total.
 - `--max-entry-size` without `--archive-password` is an error. Nested archives are not expanded.
