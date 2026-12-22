@@ -125,8 +125,12 @@ func Header(text string) {
 	_, _ = fmt.Fprintf(stdout, "sc: %s\n", text)
 }
 
-// AccountHeader opens the output of a command that uses an account.
+// AccountHeader opens the output of a command that uses an account. JSON has
+// both in it.
 func AccountHeader(endpoint, key string) {
+	if IsJSON() {
+		return
+	}
 	Header(Faint(Clean(fmt.Sprintf("%s, API key %s", endpoint, key))))
 }
 

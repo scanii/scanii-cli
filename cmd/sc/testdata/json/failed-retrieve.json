@@ -1,0 +1,33 @@
+{
+  "endpoint": "ENDPOINT",
+  "region": null,
+  "files": [
+    {
+      "path": null,
+      "result": "failed",
+      "findings": null,
+      "error": {
+        "message": "could not scan it",
+        "status": null,
+        "request_id": "REQUEST_ID"
+      },
+      "id": "failed",
+      "scanned_at": null,
+      "content_type": null,
+      "size": null,
+      "sha1": "123",
+      "sha256": null,
+      "metadata": {}
+    }
+  ],
+  "summary": {
+    "files": 1,
+    "findings": 0,
+    "no_findings": 0,
+    "failed": 1,
+    "pending": 0,
+    "not_scanned": 0,
+    "duration_ms": "TIME"
+  },
+  "error": null
+}

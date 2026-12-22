@@ -1,0 +1,7 @@
+{
+  "error": {
+    "message": "there's no result for this ID yet. If you just sent the file, wait for it with:\n  sc files retrieve --wait 30 nope\n\nIf you sent it a while ago, check the ID and that you're using the same region.",
+    "status": 404,
+    "request_id": "REQUEST_ID"
+  }
+}

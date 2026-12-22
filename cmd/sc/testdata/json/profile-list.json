@@ -1,0 +1,11 @@
+{
+  "profiles": [
+    {
+      "name": "staging",
+      "endpoint": "api-us1.scanii.com",
+      "region": "us1",
+      "api_key": "mykey",
+      "created_at": "DATE"
+    }
+  ]
+}

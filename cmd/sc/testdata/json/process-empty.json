@@ -1,0 +1,29 @@
+{
+  "endpoint": "ENDPOINT",
+  "region": null,
+  "files": [
+    {
+      "path": "uploads/nothing.txt",
+      "result": "not_scanned",
+      "findings": null,
+      "error": null,
+      "id": null,
+      "scanned_at": null,
+      "content_type": null,
+      "size": 0,
+      "sha1": null,
+      "sha256": null,
+      "metadata": {}
+    }
+  ],
+  "summary": {
+    "files": 1,
+    "findings": 0,
+    "no_findings": 0,
+    "failed": 0,
+    "pending": 0,
+    "not_scanned": 1,
+    "duration_ms": "TIME"
+  },
+  "error": null
+}

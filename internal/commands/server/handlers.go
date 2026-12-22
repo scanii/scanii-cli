@@ -253,7 +253,7 @@ func (h FakeHandler) RetrieveFile(w http.ResponseWriter, _ *http.Request, id str
 		ID:            &id,
 		Findings:      &result.Findings,
 		Checksum:      &result.Sha1,
-		ContentLength: new(float32(result.ContentLength)),
+		ContentLength: new(float64(result.ContentLength)),
 		ContentType:   &result.ContentType,
 		Metadata:      &result.Metadata,
 		CreationDate:  &result.CreationDate,
@@ -322,13 +322,13 @@ func (h FakeHandler) Account(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := client.AccountInfo{
-		Balance:          new(float32(42_000)),
+		Balance:          new(float64(42_000)),
 		BillingEmail:     new("admin@example.com"),
 		CreationDate:     &creationDate,
 		Keys:             &map[string]client.APIKey{key: *apiKey},
 		ModificationDate: &creationDate,
 		Name:             new("ACME Inc."),
-		StartingBalance:  new(float32(100_000)),
+		StartingBalance:  new(float64(100_000)),
 		Subscription:     new("Premium"),
 		Users:            &map[string]client.User{"bob@example.com": *user1},
 	}
@@ -525,7 +525,7 @@ func (h FakeHandler) ProcessFile(w http.ResponseWriter, r *http.Request) {
 		ID:            &id,
 		Findings:      &result.Findings,
 		Checksum:      &result.Sha1,
-		ContentLength: new(float32(result.ContentLength)),
+		ContentLength: new(float64(result.ContentLength)),
 		ContentType:   &result.ContentType,
 		Metadata:      &metadata,
 		CreationDate:  &result.CreationDate,

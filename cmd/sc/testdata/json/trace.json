@@ -1,0 +1,15 @@
+{
+  "endpoint": "ENDPOINT",
+  "region": null,
+  "id": "RESULT_ID",
+  "events": [
+    {
+      "timestamp": "DATE",
+      "message": "content received for processing"
+    },
+    {
+      "timestamp": "DATE",
+      "message": "content processed successfully"
+    }
+  ]
+}

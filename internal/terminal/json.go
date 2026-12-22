@@ -1,11 +1,14 @@
 package terminal
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
+	"unicode/utf16"
 )
 
 // OutputFlag is the flag that picks between text and JSON.
@@ -13,6 +16,9 @@ const OutputFlag = "output"
 
 // jsonOut is where the JSON goes. It is nil while the output is text.
 var jsonOut io.Writer
+
+// jsonWritten is set once the document of the command is out, whole or not.
+var jsonWritten bool
 
 // UseJSON leaves stdout to WriteJSON and sends everything meant for people to
 // stderr. Call it before anything is printed.
@@ -28,16 +34,48 @@ func IsJSON() bool { return jsonOut != nil }
 // Out is where text for people goes: stdout, or stderr when the output is JSON.
 func Out() io.Writer { return stdout }
 
-// WriteJSON writes the one JSON document of a command to stdout.
+// WriteJSON writes the one JSON document of a command to stdout. A second one
+// is an error: together they would not parse.
 func WriteJSON(v any) error {
 	if jsonOut == nil {
 		return errors.New("the output is not JSON")
 	}
-	e := json.NewEncoder(jsonOut)
+	if jsonWritten {
+		return errors.New("the JSON was already written")
+	}
+	var buf bytes.Buffer
+	e := json.NewEncoder(&buf)
 	// for HTML pages, and it makes links hard to read
 	e.SetEscapeHTML(false)
 	e.SetIndent("", "  ")
-	return e.Encode(v)
+	if err := e.Encode(v); err != nil {
+		return err
+	}
+	jsonWritten = true
+	_, err := jsonOut.Write(escapeUnsafe(buf.Bytes()))
+	return err
+}
+
+// escapeUnsafe escapes what Clean replaces and the encoder leaves as it is, so
+// that the JSON is safe to look at in a terminal and still has the exact value.
+func escapeUnsafe(doc []byte) []byte {
+	unsafe := func(r rune) bool { return r != '\n' && isUnsafe(r) }
+	if !bytes.ContainsFunc(doc, unsafe) {
+		return doc
+	}
+	var out bytes.Buffer
+	for _, r := range string(doc) {
+		switch {
+		case !unsafe(r):
+			out.WriteRune(r)
+		case r > 0xffff:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&out, `\u%04x\u%04x`, hi, lo)
+		default:
+			fmt.Fprintf(&out, `\u%04x`, r)
+		}
+	}
+	return out.Bytes()
 }
 
 // OutputFormat is the value of the output flag.

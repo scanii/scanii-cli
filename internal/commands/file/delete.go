@@ -40,12 +40,15 @@ func deleteCommand(ctx context.Context, profileName *string, perf *bool) *cobra.
 			if err != nil {
 				return err
 			}
+			if terminal.IsJSON() {
+				return terminal.WriteJSON(deletedJSON{PlaceJSON: profile.Place(), ID: args[0], Deleted: true, Performance: timings.json(*perf)})
+			}
 			terminal.Success(fmt.Sprintf("Processing result %s deleted", terminal.Clean(args[0])))
 			return nil
 		},
 	}
 
-	return cmd
+	return cli.WithJSON(cmd)
 }
 
 func callFileDelete(ctx context.Context, c *client.Client, id string, timings *perfReport) (bool, error) {
@@ -64,7 +67,7 @@ func callFileDelete(ctx context.Context, c *client.Client, id string, timings *p
 	}
 	if resp.StatusCode != http.StatusNoContent {
 		slog.Debug("failed to delete processing result", "id", id, "status", resp.StatusCode)
-		return false, fmt.Errorf("failed to delete processing result %s, status code %d", id, resp.StatusCode)
+		return false, resp.Explain(fmt.Errorf("failed to delete processing result %s, status code %d", id, resp.StatusCode), "")
 	}
 	return true, nil
 }
@@ -99,9 +102,12 @@ func deleteTraceCommand(ctx context.Context, profileName *string, perf *bool) *c
 			if resp.StatusCode != http.StatusNoContent {
 				return statusError(&resp.Response, *profileName)
 			}
+			if terminal.IsJSON() {
+				return terminal.WriteJSON(deletedJSON{PlaceJSON: profile.Place(), ID: args[0], Deleted: true, Performance: timings.json(*perf)})
+			}
 			terminal.Success(fmt.Sprintf("Processing trace %s deleted", terminal.Clean(args[0])))
 			return nil
 		},
 	}
-	return cmd
+	return cli.WithJSON(cmd)
 }

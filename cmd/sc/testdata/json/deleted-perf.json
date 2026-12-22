@@ -1,0 +1,18 @@
+{
+  "endpoint": "ENDPOINT",
+  "region": null,
+  "id": "RESULT_ID",
+  "deleted": true,
+  "performance": {
+    "requests": 1,
+    "reused_connections": 0,
+    "request_id": "REQUEST_ID",
+    "dns_ms": "TIME",
+    "connect_ms": "TIME",
+    "tls_ms": "TIME",
+    "request_transfer_ms": "TIME",
+    "server_processing_ms": "TIME",
+    "response_transfer_ms": "TIME",
+    "total_ms": "TIME"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "message": "this asks questions, which JSON output has no place for. To save a key without questions, run:\n  sc profile create --endpoint api-us1.scanii.com --credentials KEY:SECRET --output json",
+    "status": null,
+    "request_id": null
+  }
+}

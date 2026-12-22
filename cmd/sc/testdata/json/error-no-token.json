@@ -1,0 +1,7 @@
+{
+  "error": {
+    "message": "there's no token with this ID. It may have expired, or been deleted already.",
+    "status": 404,
+    "request_id": "REQUEST_ID"
+  }
+}

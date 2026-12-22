@@ -37,6 +37,9 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 				return err
 			}
 
+			if terminal.IsJSON() {
+				return writeToken(config, token)
+			}
 			terminal.Print()
 			terminal.Success("Token created")
 			printToken(token)
@@ -66,6 +69,9 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 				return err
 			}
 
+			if terminal.IsJSON() {
+				return writeToken(config, token)
+			}
 			printToken(token)
 			return nil
 		},
@@ -90,6 +96,9 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 				return err
 			}
 
+			if terminal.IsJSON() {
+				return terminal.WriteJSON(deletedJSON{PlaceJSON: config.Place(), ID: args[0], Deleted: true})
+			}
 			terminal.Success("Token deleted")
 			return nil
 		},
@@ -101,15 +110,38 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 		Long:  `Auth Token API operations. Detailed API documentation can be found here: https://uvasoftware.github.io/openapi/v22/#/Authentication%20Token`,
 	}
 
-	cmd.AddCommand(createCmd)
-	cmd.AddCommand(retrieveCmd)
-	cmd.AddCommand(deleteCmd)
+	cmd.AddCommand(cli.WithJSON(createCmd))
+	cmd.AddCommand(cli.WithJSON(retrieveCmd))
+	cmd.AddCommand(cli.WithJSON(deleteCmd))
 	return cmd
 }
 
+// tokenJSON shows a token: its ID is what goes in place of an API key.
+type tokenJSON struct {
+	profile.PlaceJSON
+	ID        string  `json:"id"`
+	CreatedAt *string `json:"created_at"`
+	ExpiresAt *string `json:"expires_at"`
+}
+
+type deletedJSON struct {
+	profile.PlaceJSON
+	ID      string `json:"id"`
+	Deleted bool   `json:"deleted"`
+}
+
+func writeToken(p *profile.Profile, token *client.AuthToken) error {
+	return terminal.WriteJSON(tokenJSON{
+		PlaceJSON: p.Place(),
+		ID:        *token.ID,
+		CreatedAt: cli.JSONTime(token.CreationDate),
+		ExpiresAt: cli.JSONTime(token.ExpirationDate),
+	})
+}
+
 // noToken is the answer to an ID that names no token.
-func noToken() error {
-	return terminal.NewMessage("there's no token with this ID. It may have expired, or been deleted already.")
+func noToken(resp *client.Response) error {
+	return resp.Explain(terminal.NewMessage("there's no token with this ID. It may have expired, or been deleted already."), "")
 }
 
 func callDeleteAuthToken(ctx context.Context, c *client.Client, id, profileName string) error {
@@ -122,7 +154,7 @@ func callDeleteAuthToken(ctx context.Context, c *client.Client, id, profileName 
 	case http.StatusNoContent:
 		return nil
 	case http.StatusNotFound:
-		return noToken()
+		return noToken(result)
 	case http.StatusUnauthorized:
 		return profile.CheckStatus(result, http.StatusNoContent, profileName)
 	default:
@@ -130,8 +162,8 @@ func callDeleteAuthToken(ctx context.Context, c *client.Client, id, profileName 
 		if requestID := result.RequestID(); requestID != "" {
 			detail = fmt.Sprintf("(status %d, request ID %s)", result.StatusCode, requestID)
 		}
-		return terminal.NewMessage("Scanii couldn't delete this token, so it may still work until it expires. Try again.").
-			Line(7, terminal.Detail(detail))
+		const reason = "Scanii couldn't delete this token, so it may still work until it expires. Try again."
+		return result.Explain(terminal.NewMessage(reason).Line(7, terminal.Detail(detail)), reason)
 	}
 }
 
@@ -149,7 +181,7 @@ func callRetrieveAuthToken(ctx context.Context, c *client.Client, id, profileNam
 		return nil, profile.Unreachable(err)
 	}
 	if result.StatusCode == http.StatusNotFound {
-		return nil, noToken()
+		return nil, noToken(&result.Response)
 	}
 	if err := profile.CheckStatus(&result.Response, http.StatusOK, profileName); err != nil {
 		return nil, err

@@ -33,7 +33,13 @@ func traceCommand(ctx context.Context, profileName *string, perf *bool) *cobra.C
 
 			start := time.Now()
 			timings := &perfReport{}
-			_, err = callFileTrace(ctx, c, args[0], *profileName, timings)
+			trace, err := callFileTrace(ctx, c, args[0], *profileName, timings)
+			if err == nil && terminal.IsJSON() {
+				return terminal.WriteJSON(newTraceJSON(profile, trace, timings.json(*perf)))
+			}
+			if err == nil {
+				printTraceResult(trace)
+			}
 			if *perf {
 				timings.print(time.Since(start))
 			}
@@ -41,7 +47,7 @@ func traceCommand(ctx context.Context, profileName *string, perf *bool) *cobra.C
 		},
 	}
 
-	return cmd
+	return cli.WithJSON(cmd)
 }
 
 type traceRecord struct {
@@ -64,7 +70,7 @@ func callFileTrace(ctx context.Context, c *client.Client, id, profileName string
 	timings.addResponse(&resp.Response)
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, terminal.NewMessage("there's no trace for this ID. Check the ID and that you're using the same region.")
+		return nil, resp.Explain(terminal.NewMessage("there's no trace for this ID. Check the ID and that you're using the same region."), "")
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, statusError(&resp.Response, profileName)
@@ -88,8 +94,15 @@ func callFileTrace(ctx context.Context, c *client.Client, id, profileName string
 		}
 	}
 
-	printTraceResult(&record)
 	return &record, nil
+}
+
+func newTraceJSON(p *profile2.Profile, r *traceRecord, perf *perfJSON) *traceJSON {
+	t := &traceJSON{PlaceJSON: p.Place(), ID: r.id, Events: make([]traceEventJSON, 0, len(r.events)), Performance: perf}
+	for i := range r.events {
+		t.Events = append(t.Events, traceEventJSON{Timestamp: cli.JSONTimeExact(&r.events[i].timestamp), Message: cli.Known(r.events[i].message)})
+	}
+	return t
 }
 
 func printTraceResult(r *traceRecord) {

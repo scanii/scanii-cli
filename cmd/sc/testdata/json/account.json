@@ -1,0 +1,28 @@
+{
+  "endpoint": "ENDPOINT",
+  "region": null,
+  "name": "ACME Inc.",
+  "created_at": "DATE",
+  "credits": {
+    "left": 42000,
+    "total": 100000
+  },
+  "keys": [
+    {
+      "api_key": "key",
+      "active": true,
+      "last_used_at": "DATE",
+      "detects": [
+        "malware",
+        "unsafe_language",
+        "unsafe_image"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "email": "bob@example.com",
+      "last_sign_in_at": null
+    }
+  ]
+}

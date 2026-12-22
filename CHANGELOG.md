@@ -2,9 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- `--output json` on every command that has a result: one JSON object on stdout, errors included, and everything else on stderr. Scans list every file with what came of it, so that a file that wasn't scanned can't be taken for one without findings. The README documents the fields, which only change with a major version (#112).
+
 ### Changed
 
-- The text output changed, so scripts that read the text `sc` prints have to be updated. There is no stable format for scripts yet: JSON output is planned in #112. Until then, rely on exit codes only, which do not say whether a file has findings (#119).
+- The text output changed, so scripts that read the text `sc` prints have to be updated. Use `--output json` in scripts instead: exit codes do not say whether a file has findings (#119).
 - New output for scan results: each starts with `FINDINGS`, `NO FINDINGS` or `FAILED`. Scanning a folder lists only the files with findings or failures, then the counts. The creation date and metadata are no longer shown after `sc files process`, only by `sc files retrieve` and `sc files fetch --wait` (#119).
 - `sc profile create` asks for the key without showing it, and for the region from a list to pick from with the arrow keys. It checks that they work before saving them, and saves nothing if they don't. It needs a terminal: anywhere else, use `--endpoint` and `--credentials`, which save without checking, as before (#119).
 - `sc files process` and `sc files async` stop when the account runs out of credits, instead of uploading the rest of the folder for the API to refuse. They wait for the files on their way, then say how many were scanned and how many were not, except with `--archive-password`, where the rest is not counted (#119).

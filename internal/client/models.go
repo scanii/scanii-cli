@@ -2,13 +2,13 @@ package client
 
 // AccountInfo defines the account information response.
 type AccountInfo struct {
-	Balance          *float32           `json:"balance,omitempty"`
+	Balance          *float64           `json:"balance,omitempty"`
 	BillingEmail     *string            `json:"billing_email,omitempty"`
 	CreationDate     *string            `json:"creation_date,omitempty"`
 	Keys             *map[string]APIKey `json:"keys,omitempty"`
 	ModificationDate *string            `json:"modification_date,omitempty"`
 	Name             *string            `json:"name,omitempty"`
-	StartingBalance  *float32           `json:"starting_balance,omitempty"`
+	StartingBalance  *float64           `json:"starting_balance,omitempty"`
 	Subscription     *string            `json:"subscription,omitempty"`
 	Users            *map[string]User   `json:"users,omitempty"`
 }
@@ -38,7 +38,7 @@ type AuthToken struct {
 // ProcessingResponse is the result of a file analysis.
 type ProcessingResponse struct {
 	Checksum      *string            `json:"checksum,omitempty"`
-	ContentLength *float32           `json:"content_length,omitempty"`
+	ContentLength *float64           `json:"content_length,omitempty"`
 	ContentType   *string            `json:"content_type,omitempty"`
 	CreationDate  *string            `json:"creation_date,omitempty"`
 	Error         *string            `json:"error,omitempty"`

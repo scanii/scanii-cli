@@ -89,6 +89,26 @@ func (r *Response) RequestID() string {
 	return r.Header.Get(RequestIDHeader)
 }
 
+// AnswerError is an error that comes from an answer of the API. It keeps the
+// status and the request ID, for output that sets them apart from the reason.
+type AnswerError struct {
+	Err       error
+	Status    int
+	RequestID string
+	// Reason is Err without the status and the request ID, or empty when Err
+	// does not repeat them.
+	Reason string
+}
+
+func (e *AnswerError) Error() string { return e.Err.Error() }
+
+func (e *AnswerError) Unwrap() error { return e.Err }
+
+// Explain ties err to the answer that caused it.
+func (r *Response) Explain(err error, reason string) error {
+	return &AnswerError{Err: err, Status: r.StatusCode, RequestID: r.RequestID(), Reason: reason}
+}
+
 // PingResult is the response from the ping endpoint.
 type PingResult struct {
 	Response

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "message": "there's no trace for this ID. Check the ID and that you're using the same region.",
+    "status": 404,
+    "request_id": "REQUEST_ID"
+  }
+}

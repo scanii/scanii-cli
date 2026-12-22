@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
@@ -35,12 +36,31 @@ const localRegion = "local"
 // Region is the short name of the profile's region, or its endpoint when that is
 // not one of Scanii's.
 func (c *Profile) Region() string {
+	if name := c.regionName(); name != "" {
+		return name
+	}
+	return terminal.Clean(c.Endpoint)
+}
+
+func (c *Profile) regionName() string {
 	for _, r := range regions {
 		if r.endpoint == c.Endpoint && r.name != localRegion {
 			return r.name
 		}
 	}
-	return terminal.Clean(c.Endpoint)
+	return ""
+}
+
+// PlaceJSON is where a command sent its requests. The region is null when the
+// endpoint is not one of Scanii's.
+type PlaceJSON struct {
+	Endpoint string  `json:"endpoint"`
+	Region   *string `json:"region"`
+}
+
+// Place describes the profile's endpoint for JSON output.
+func (c *Profile) Place() PlaceJSON {
+	return PlaceJSON{Endpoint: c.Endpoint, Region: cli.Known(c.regionName())}
 }
 
 // setUp asks for a key and a region, and saves them once Scanii accepts them.
@@ -150,18 +170,18 @@ func CheckStatus(resp *client.Response, want int, profileName string) error {
 	case resp.StatusCode == want:
 		return nil
 	case resp.OutOfCredits():
-		return &outOfCreditsError{terminal.NewMessage("this account is out of credits.").Line(0).Line(0, BillingHint)}
+		return resp.Explain(&outOfCreditsError{terminal.NewMessage("this account is out of credits.").Line(0).Line(0, BillingHint)}, "")
 	case resp.StatusCode == http.StatusUnauthorized:
-		return &refusedKeyError{terminal.NewMessage("Scanii didn't accept this API key. Check the key and secret, then run ", terminal.Command(CreateHint(profileName)), " to save them again.")}
+		return resp.Explain(&refusedKeyError{terminal.NewMessage("Scanii didn't accept this API key. Check the key and secret, then run ", terminal.Command(CreateHint(profileName)), " to save them again.")}, "")
 	default:
 		msg := fmt.Sprintf("Scanii answered with an error, status %d", resp.StatusCode)
 		if id := resp.RequestID(); id != "" {
 			msg += fmt.Sprintf(" (request ID %s)", id)
 		}
 		if resp.Reason != "" {
-			return terminal.NewMessage(msg, ": ", resp.Reason)
+			return resp.Explain(terminal.NewMessage(msg, ": ", resp.Reason), resp.Reason)
 		}
-		return terminal.NewMessage(msg, ". Try again in a moment.")
+		return resp.Explain(terminal.NewMessage(msg, ". Try again in a moment."), "Scanii answered with an error. Try again in a moment.")
 	}
 }
 

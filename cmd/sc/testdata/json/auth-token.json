@@ -1,0 +1,7 @@
+{
+  "endpoint": "ENDPOINT",
+  "region": null,
+  "id": "RESULT_ID",
+  "created_at": "DATE",
+  "expires_at": "DATE"
+}

@@ -46,13 +46,16 @@ func retrieveCommand(ctx context.Context, profileName *string, perf *bool) *cobr
 			if err != nil {
 				return err
 			}
+			if terminal.IsJSON() {
+				return writeOne(profile, result, time.Since(start), timings.json(*perf), nil)
+			}
 			return printStored(result, *profileName)
 		},
 	}
 
 	cmd.PersistentFlags().IntVarP(&wait, "wait", "w", 0, "Seconds to poll for the result before giving up")
 
-	return cmd
+	return cli.WithJSON(cmd)
 }
 
 // printStored shows a result that was asked for by its ID, and returns the error
@@ -107,7 +110,7 @@ func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int
 		notFound := resp.StatusCode == http.StatusNotFound
 		switch {
 		case resp.StatusCode == http.StatusOK:
-			result := &resultRecord{}
+			result := &resultRecord{requestID: resp.RequestID()}
 			result.fill(resp.Result)
 			if result.err != nil || !result.pending || wait <= 0 {
 				return result, nil
@@ -116,10 +119,10 @@ func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int
 		case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, wait <= 0 && !notFound:
 			return nil, statusError(&resp.Response, profileName)
 		case wait <= 0:
-			return nil, terminal.NewMessage("there's no result for this ID yet. If you just sent the file, wait for it with:").
+			return nil, resp.Explain(terminal.NewMessage("there's no result for this ID yet. If you just sent the file, wait for it with:").
 				Line(2, terminal.Command(waitHint(profileName, id))).
 				Line(0).
-				Line(0, "If you sent it a while ago, check the ID and that you're using the same region.")
+				Line(0, "If you sent it a while ago, check the ID and that you're using the same region."), "")
 		}
 
 		if !time.Now().Before(deadline) {
@@ -131,7 +134,10 @@ func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int
 			case resp.StatusCode != http.StatusOK:
 				m.Line(0).Line(0, "The last answer was: ", statusError(&resp.Response, profileName))
 			}
-			return nil, m
+			if resp.StatusCode == http.StatusOK {
+				return nil, m
+			}
+			return nil, resp.Explain(m, "")
 		}
 
 		// most results are ready at once, and the others take a while

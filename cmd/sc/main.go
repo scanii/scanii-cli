@@ -73,8 +73,12 @@ func rootCommand() *cobra.Command {
 	var versionCmd = &cobra.Command{
 		Use:   "version",
 		Short: "Display app and runtime information",
-		Run: func(_ *cobra.Command, _ []string) {
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if terminal.IsJSON() {
+				return writeVersion()
+			}
 			printVersion()
+			return nil
 		},
 	}
 
@@ -90,7 +94,7 @@ func rootCommand() *cobra.Command {
 	rootCmd.AddCommand(file.Command(ctx, &profileArg))
 	rootCmd.AddCommand(authtoken.Command(ctx, &profileArg))
 	rootCmd.AddCommand(ping.Command(ctx, &profileArg))
-	rootCmd.AddCommand(versionCmd)
+	rootCmd.AddCommand(cli.WithJSON(versionCmd))
 	rootCmd.AddCommand(server.Command())
 
 	// cobra adds these two on Execute; adding them now lets the check below reach
