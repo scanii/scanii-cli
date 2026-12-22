@@ -28,9 +28,12 @@ var (
 )
 
 func main() {
+	if terminal.WantsJSON(os.Args[1:]) {
+		terminal.UseJSON()
+	}
 	if err := rootCommand().Execute(); err != nil {
 		if !errors.Is(err, terminal.ErrShown) {
-			terminal.Error(err)
+			printError(err)
 		}
 		os.Exit(1)
 	}
@@ -48,10 +51,13 @@ func rootCommand() *cobra.Command {
 		// would only push it off the screen
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if terminal.IsJSON() && !cli.HasJSON(cmd) {
+				return terminal.NewMessage(terminal.Command(cmd.CommandPath()), " has no JSON output. Run it without ", terminal.Command("--output json"), ".")
+			}
 			if verbose {
 				level := slog.LevelDebug
-				handler := log.NewConsoleLogHandler(os.Stdout, &log.Options{Level: level, AddSource: true, Color: terminal.IsTTY()})
+				handler := log.NewConsoleLogHandler(terminal.Out(), &log.Options{Level: level, AddSource: true, Color: terminal.IsTTY()})
 				slog.SetDefault(slog.New(handler))
 				slog.Debug("running in debug mode")
 			}
@@ -60,6 +66,7 @@ func rootCommand() *cobra.Command {
 			if err := agent.Listen(agent.Options{}); err != nil {
 				panic(err)
 			}
+			return nil
 		},
 	}
 
@@ -75,6 +82,9 @@ func rootCommand() *cobra.Command {
 
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 	rootCmd.PersistentFlags().StringVarP(&profileArg, "profile", "p", "default", "profile to use")
+	rootCmd.PersistentFlags().Var(terminal.OutputFormat{}, terminal.OutputFlag, "text for people, or json for scripts")
+	// what cobra prints itself, such as help
+	rootCmd.SetOut(terminal.Out())
 	rootCmd.AddCommand(profile.Command())
 	rootCmd.AddCommand(account.Command(ctx, &profileArg))
 	rootCmd.AddCommand(file.Command(ctx, &profileArg))
