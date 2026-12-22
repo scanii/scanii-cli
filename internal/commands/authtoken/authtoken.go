@@ -3,7 +3,6 @@ package authtoken
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -81,8 +80,7 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = callDeleteAuthToken(ctx, c, args[0])
-			if err != nil {
+			if err := callDeleteAuthToken(ctx, c, args[0]); err != nil {
 				return err
 			}
 
@@ -103,17 +101,16 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 	return cmd
 }
 
-func callDeleteAuthToken(ctx context.Context, c *client.Client, s string) (bool, error) {
-	result, err := c.DeleteToken(ctx, s)
+func callDeleteAuthToken(ctx context.Context, c *client.Client, id string) error {
+	result, err := c.DeleteToken(ctx, id)
 	if err != nil {
-		return false, err
+		return err
 	}
 
-	if result.StatusCode != 204 {
-		slog.Error("failed to delete token", "status", result.StatusCode)
-		return false, nil
+	if result.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("failed to delete token %s, status code %d", id, result.StatusCode)
 	}
-	return true, nil
+	return nil
 }
 
 func callRetrieveAuthToken(ctx context.Context, c *client.Client, s string) (*client.AuthToken, error) {

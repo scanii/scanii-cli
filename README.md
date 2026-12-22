@@ -414,6 +414,8 @@ sc auth-token retrieve TOKEN_ID
 sc auth-token delete TOKEN_ID
 ```
 
+`sc auth-token delete` exits non-zero when the API doesn't delete the token.
+
 ## Local server
 
 The local server is the primary way to integration-test code that talks to the Scanii API. It implements the full v2.2 API surface including file processing, auth tokens, callbacks, and fetch-by-URL -- all without requiring real credentials or network access to Scanii servers.

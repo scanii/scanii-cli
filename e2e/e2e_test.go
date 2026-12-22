@@ -172,6 +172,8 @@ func TestEndToEnd(t *testing.T) {
 
 		out = s.sc(t, 0, "auth-token", "delete", token)
 		mustContain(t, out, "Token "+token+" deleted")
+		out = s.sc(t, 1, "auth-token", "delete", token)
+		mustContain(t, out, "failed to delete token "+token+", status code 404")
 		out = s.sc(t, 1, "-p", "token", "account")
 		mustContain(t, out, "status: 401")
 	})

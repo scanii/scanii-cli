@@ -8,6 +8,7 @@ These commands used to exit 0 and now exit non-zero, so check any script that re
 - A mistyped subcommand, such as `sc files proces`.
 - `sc files process`, when the API answers without a complete scan result.
 - `sc files retrieve` and `sc files fetch --wait`, when the file could not be scanned.
+- `sc auth-token delete`, when the API doesn't delete the token.
 
 ### Changed
 
@@ -26,6 +27,7 @@ These commands used to exit 0 and now exit non-zero, so check any script that re
 - `sc ping` prints an error and exits non-zero when the API refuses the key or answers with any other error, instead of "Ping successful" (#118).
 - `sc profile create` without a name creates the `default` profile, as the README and the "no default profile configured" message say (#118).
 - A mistyped subcommand prints an error with the closest command and exits non-zero, instead of printing the help page and exiting 0 (#118).
+- `sc auth-token delete` prints an error and exits non-zero when the API refuses, for example because the ID is wrong. Before, it said that the token was deleted while it could still be in use (#118).
 - `sc files delete` with an unknown ID prints only the error. The log line above it needs `-v` (#118).
 - Informational lines use the terminal's own text color instead of white, which can't be read on a light background (#118).
 

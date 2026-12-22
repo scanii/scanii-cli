@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/testutil"
 )
 
@@ -79,12 +80,8 @@ func TestAuthTokenLifeCycle(t *testing.T) {
 	})
 
 	t.Run("delete", func(t *testing.T) {
-		found, err := callDeleteAuthToken(context.Background(), c, tokenID)
-		if err != nil {
+		if err := callDeleteAuthToken(context.Background(), c, tokenID); err != nil {
 			t.Fatalf("failed to delete token: %s", err)
-		}
-		if found != true {
-			t.Fatalf("expected found to be true")
 		}
 
 		// now we try to use it again and it should fail
@@ -105,4 +102,30 @@ func TestAuthTokenLifeCycle(t *testing.T) {
 			t.Fatalf("expected status 401 with deleted token, got %d", result.StatusCode)
 		}
 	})
+}
+
+// A token that was not deleted still works, so sc must never say that it is gone.
+func TestDeleteRefused(t *testing.T) {
+	wrongKey := *ts.Profile
+	wrongKey.Credentials = "wrong:key"
+
+	for _, tc := range []struct {
+		name    string
+		profile profile.Profile
+		want    string
+	}{
+		{"unknown token", *ts.Profile, "failed to delete token nope, status code 404"},
+		{"refused key", wrongKey, "failed to delete token nope, status code 401"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := tc.profile.Client()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = callDeleteAuthToken(t.Context(), c, "nope")
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
 }
