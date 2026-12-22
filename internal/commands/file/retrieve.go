@@ -81,10 +81,14 @@ func waitHint(profileName, id string) string {
 	return retrieveHint(profileName, "--wait 30 "+id)
 }
 
+// maxPollDelay is the longest time between two questions for the same result.
+const maxPollDelay = 2 * time.Second
+
 // callFileRetrieve gets a result by its ID, asking again for up to wait seconds
 // while there is none. Without a wait, the result can come back pending.
 func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int, profileName string, timings *perfReport) (*resultRecord, error) {
-	startTime := time.Now()
+	deadline := time.Now().Add(time.Duration(wait) * time.Second)
+	delay := 100 * time.Millisecond
 	limit := terminal.Plural(uint64(max(wait, 0)), "second") // #nosec G115 -- never negative
 	if wait > 0 {
 		spinner := terminal.NewSpinner("Waiting for the result, for up to " + limit)
@@ -118,7 +122,7 @@ func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int
 				Line(0, "If you sent it a while ago, check the ID and that you're using the same region.")
 		}
 
-		if time.Since(startTime) > time.Duration(wait)*time.Second {
+		if !time.Now().Before(deadline) {
 			m := terminal.NewMessage("there's still no result after ", limit, ". To keep waiting, run:").
 				Line(2, terminal.Command(waitHint(profileName, id)))
 			switch {
@@ -130,6 +134,8 @@ func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int
 			return nil, m
 		}
 
-		time.Sleep(100 * time.Millisecond)
+		// most results are ready at once, and the others take a while
+		time.Sleep(min(delay, max(time.Until(deadline), 0)))
+		delay = min(delay*3/2, maxPollDelay)
 	}
 }

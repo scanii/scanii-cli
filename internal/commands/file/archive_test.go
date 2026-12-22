@@ -703,8 +703,6 @@ func TestArchiveFlags(t *testing.T) {
 	}
 }
 
-// Entries that were not read when the credits ran out are not counted one by
-// one: their archive stands for them.
 func TestArchiveStopsWhenOutOfCredits(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -735,9 +733,9 @@ func TestArchiveStopsWhenOutOfCredits(t *testing.T) {
 	if !report.outOfCredits || len(report.sent) != 2 || len(report.failed) != 0 {
 		t.Errorf("got out of credits %v, %d sent, %d failed", report.outOfCredits, len(report.sent), len(report.failed))
 	}
-	// the refused entry, at most two read ahead of it, and b.zip
-	if report.notSent < 2 || report.notSent > 4 {
-		t.Errorf("got %d not sent, want 2 to 4", report.notSent)
+	// the entries of b.zip were never counted, so no total can be right
+	if !report.archives {
+		t.Error("the report does not say that archives were opened")
 	}
 	if got := requests.Load(); got != 3 {
 		t.Errorf("sent %d requests, want 3", got)

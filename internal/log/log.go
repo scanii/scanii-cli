@@ -239,7 +239,8 @@ func formatValue(v slog.Value) string {
 	case slog.KindDuration:
 		return v.Duration().String()
 	default:
-		return fmt.Sprintf("%v", v.Any())
+		// a file name can hold anything, and this ends up in a terminal
+		return terminal.Clean(fmt.Sprintf("%v", v.Any()))
 	}
 }
 

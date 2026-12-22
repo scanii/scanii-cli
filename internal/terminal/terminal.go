@@ -252,13 +252,11 @@ func ReadSecret(prompt string) (string, error) {
 		return "", errCanceled
 	}
 
-	// raw mode, so that Ctrl+C arrives as a key and cannot end sc while the
-	// terminal is still not showing what is typed
-	state, err := term.MakeRaw(int(in.Fd()))
+	restore, err := makeRaw(in)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = term.Restore(int(in.Fd()), state) }()
+	defer restore()
 
 	line, err := term.NewTerminal(struct {
 		io.Reader

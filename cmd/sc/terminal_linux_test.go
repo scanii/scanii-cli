@@ -34,6 +34,8 @@ type session struct {
 	before, after unix.Termios
 }
 
+// session answers each prompt, by its text, with keys or with the signal of that
+// name.
 func (c *runner) session(t *testing.T, env []string, prompts [][2]string, args ...string) session {
 	t.Helper()
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
@@ -85,7 +87,9 @@ func (c *runner) session(t *testing.T, env []string, prompts [][2]string, args .
 		if len(prompts) > 0 {
 			if i := strings.Index(out.String()[seen:], prompts[0][0]); i >= 0 {
 				seen += i + len(prompts[0][0])
-				if _, err := io.WriteString(ptmx, prompts[0][1]); err != nil {
+				if sig := unix.SignalNum(prompts[0][1]); sig != 0 {
+					_ = cmd.Process.Signal(sig)
+				} else if _, err := io.WriteString(ptmx, prompts[0][1]); err != nil {
 					t.Fatal(err)
 				}
 				prompts = prompts[1:]
@@ -261,6 +265,11 @@ func TestSetupRestoresTheTerminal(t *testing.T) {
 		{{"> ", "my\x03"}},
 		{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "\x03"}},
 		{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "\x04"}},
+		{{"> ", "SIGTERM"}},
+		{{"> ", "SIGHUP"}},
+		{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "SIGTERM"}},
+		{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "SIGINT"}},
+		{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "SIGQUIT"}},
 	} {
 		if s := c.session(t, nil, prompts, "profile", "create"); s.before != s.after {
 			t.Errorf("after %q the terminal is left as %+v, was %+v", prompts, s.after, s.before)

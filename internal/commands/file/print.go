@@ -87,8 +87,7 @@ func printOutOfCredits(r *scanReport) {
 	if r.async {
 		verb = "sent"
 	}
-	total := r.files() + r.notSent
-	if !r.folder && total == 1 {
+	if !r.folder && r.files() == 0 {
 		terminal.Error(terminal.NewMessage(errOutOfCredits, ", so sc stopped. The file wasn't ", verb, "."))
 		terminal.Print()
 		terminal.Print(profile.BillingHint)
@@ -97,19 +96,18 @@ func printOutOfCredits(r *scanReport) {
 
 	printListed(r)
 	done := uint64(len(r.withFindings)+len(r.sent)) + r.cleanCount
-	were := "were"
-	if done == 1 {
-		were = "was"
+	notSent := r.notSent
+	if r.archives {
+		notSent = 0
 	}
-	terminal.Error(terminal.NewMessage(errOutOfCredits, ", so sc stopped. ",
-		terminal.FormatNumber(int64(done)), " of ", terminal.Plural(total, "file"), " ", were, " ", verb, ".")) // #nosec G115 -- a count of files
+	terminal.Error(terminal.NewMessage(errOutOfCredits, ", so sc stopped. ", outOfCreditsStatus(r, done, verb)))
 	terminal.Print()
 	printCounts([]count{
 		{uint64(len(r.withFindings)), "with findings"},
 		{uint64(len(r.failed)), "failed"},
 		{r.cleanCount, "no findings"},
 		{uint64(len(r.sent)), "sent"},
-		{r.notSent, "not " + verb},
+		{notSent, "not " + verb},
 		{r.emptyFiles, "empty, not " + verb},
 	})
 	terminal.Print()
@@ -118,6 +116,19 @@ func printOutOfCredits(r *scanReport) {
 		terminal.Print()
 	}
 	terminal.Print(profile.BillingHint)
+}
+
+// outOfCreditsStatus says how far a run got. The files in archives that were not
+// opened are not known, so there is no total with them.
+func outOfCreditsStatus(r *scanReport, done uint64, verb string) string {
+	were := " were "
+	if done == 1 {
+		were = " was "
+	}
+	if r.archives {
+		return terminal.Plural(done, "file") + were + verb + ", and the rest were not."
+	}
+	return terminal.FormatNumber(int64(done)) + " of " + terminal.Plural(r.files()+r.notSent, "file") + were + verb + "." // #nosec G115 -- a count of files
 }
 
 // printResult shows everything about one scanned file. A stored result, which can

@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/uvasoftware/scanii-cli/internal/testutil"
 )
@@ -664,5 +667,55 @@ func TestRefusedBeforeTheUploadEnds(t *testing.T) {
 		r.mustFail(t)
 		contains(t, r.stderr, "Error: this account is out of credits, so sc stopped.")
 		lacks(t, r.stdout+r.stderr, "closed pipe")
+	}
+}
+
+func TestNothingAnswers(t *testing.T) {
+	c := newCLI(t)
+	srv := httptest.NewServer(nil)
+	endpoint := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+	c.createProfile(t, "", endpoint, "key:secret")
+	writeFile(t, filepath.Join(c.home, "a.txt"), "good")
+	for _, args := range []string{"files process a.txt", "files async a.txt", "files fetch https://example.com/a.pdf", "ping"} {
+		r := c.run(t, strings.Fields(args)...)
+		r.mustFail(t)
+		contains(t, r.stdout+r.stderr, "nothing answers at "+endpoint, "sc server")
+		lacks(t, r.stdout+r.stderr, "closed pipe")
+	}
+}
+
+func TestControlCharactersInLogsAndHints(t *testing.T) {
+	c, endpoint := samples(t)
+	const name = "a\x1b[2Jb"
+	r := c.run(t, "profile", "create", name, "--endpoint", endpoint, "--credentials", "key:secret")
+	r.mustSucceed(t)
+	lacks(t, r.stdout+r.stderr, "\x1b")
+	contains(t, r.stdout, "sc -p a?[2Jb ping")
+	if runtime.GOOS == "windows" {
+		return // no such file names there
+	}
+	writeFile(t, filepath.Join(c.home, "evil", name+".txt"), "good")
+	// the emulator refuses the name, which is as good a reason as any to print it
+	r = c.run(t, "-v", "files", "process", "evil")
+	lacks(t, r.stdout+r.stderr, "\x1b")
+	contains(t, r.stdout, "a?[2Jb.txt")
+}
+
+func TestWaitSlowsDown(t *testing.T) {
+	c := newCLI(t)
+	var requests atomic.Int32
+	endpoint := api(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	})
+	c.createProfile(t, "", endpoint, "key:secret")
+	start := time.Now()
+	c.run(t, "files", "retrieve", "--wait", "2", "abc").mustFail(t)
+	if took := time.Since(start); took < 2*time.Second {
+		t.Errorf("gave up after %s", took)
+	}
+	if got := requests.Load(); got < 4 || got > 8 {
+		t.Errorf("asked %d times in 2 seconds, want 4 to 8", got)
 	}
 }

@@ -18,7 +18,8 @@ func TestChoose(t *testing.T) {
 		want       int
 	}{
 		{"enter", "\r", 0},
-		{"a newline", "\n", 0},
+		{"the rest of a pasted line", "\n" + "\x1b[B\r", 1},
+		{"esc before enter", "\x1b\r", 0},
 		{"down", down + "\r", 1},
 		{"down and up", down + down + up + "\r", 1},
 		{"up from the first", up + "\r", 2},

@@ -197,6 +197,9 @@ type scanReport struct {
 	// account has no credits left, and notSent is how many that left out
 	outOfCredits bool
 	notSent      uint64
+	// archives is set when archives are opened: how many files are in the ones
+	// that were not reached is not known
+	archives bool
 
 	bytes   uint64
 	elapsed time.Duration
@@ -241,7 +244,7 @@ func process(ctx context.Context, opts scanOptions) error {
 // scan sends the files at a path to the API and collects the results.
 func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanReport, error) {
 	path := opts.path
-	report := &scanReport{path: path, profileName: opts.profileName, async: opts.async, timings: &perfReport{}}
+	report := &scanReport{path: path, profileName: opts.profileName, async: opts.async, archives: opts.archive.enabled(), timings: &perfReport{}}
 
 	// support .
 	if path == "." {
@@ -309,10 +312,8 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	go func() {
 		// closing the channel is what lets the reader below see walkErr
 		defer close(fileChannel)
-		_, report.walkErr = fsWalker(path, opts.ignoreHidden, func(filePath string, fi os.FileInfo) {
-			if feedCtx.Err() == nil {
-				feed.feed(filePath, fi.Size())
-			}
+		_, report.walkErr = walkFiles(feedCtx, path, opts.ignoreHidden, func(filePath string, fi os.FileInfo) {
+			feed.feed(filePath, fi.Size())
 		})
 	}()
 
@@ -387,7 +388,15 @@ func (r *scanReport) sort() {
 // analysis, and reports how many empty files it skipped along the way. Empty
 // content is rejected by the API with a 400, so uploading it only buys an error.
 func fsWalker(root string, ignoreHidden bool, handler func(path string, info os.FileInfo)) (emptyFiles int, err error) {
+	return walkFiles(context.Background(), root, ignoreHidden, handler)
+}
+
+// walkFiles is fsWalker for a walk that ends early when ctx is done.
+func walkFiles(ctx context.Context, root string, ignoreHidden bool, handler func(path string, info os.FileInfo)) (emptyFiles int, err error) {
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if err != nil {
 			return err
 		}

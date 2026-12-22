@@ -209,8 +209,10 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				result, err := s.client.ProcessFileAsync(ctx, contentType, pipeReader)
 				if err != nil {
 					_ = pipeWriter.CloseWithError(err)
+					// a request that fails closes the pipe: only a file that
+					// could not be read is a reason of its own
 					writeRes := waitForWriter()
-					if handleWriterError(writeRes) {
+					if !errors.Is(writeRes.err, io.ErrClosedPipe) && !errors.Is(writeRes.err, err) && handleWriterError(writeRes) {
 						return nil
 					}
 					slog.Debug("could not process file", "path", path, "error", err.Error())
@@ -246,8 +248,10 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				result, localErr := s.client.ProcessFile(ctx, contentType, pipeReader)
 				if localErr != nil {
 					_ = pipeWriter.CloseWithError(localErr)
+					// a request that fails closes the pipe: only a file that
+					// could not be read is a reason of its own
 					writeRes := waitForWriter()
-					if handleWriterError(writeRes) {
+					if !errors.Is(writeRes.err, io.ErrClosedPipe) && !errors.Is(writeRes.err, localErr) && handleWriterError(writeRes) {
 						return nil
 					}
 					slog.Debug("could not process file", "path", path, "error", localErr.Error())

@@ -38,13 +38,11 @@ func Choose(question string, choices []Choice) (int, error) {
 	if !ok {
 		return 0, errCanceled
 	}
-	// raw mode delivers each key as it is pressed, and Ctrl+C as one of them, so
-	// that it can't end sc before the terminal is back to normal
-	state, err := term.MakeRaw(int(in.Fd()))
+	restore, err := makeRaw(in)
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = term.Restore(int(in.Fd()), state) }()
+	defer restore()
 	return choose(in, stdout, getTerminalWidth(), question, choices)
 }
 
@@ -130,7 +128,7 @@ func readKey(r *bufio.Reader) (key, error) {
 		return keyOther, err
 	}
 	switch b {
-	case '\r', '\n':
+	case '\r': // a \n is what is left of a pasted line, Enter never sends it
 		return keyEnter, nil
 	case 0x03, 0x04: // Ctrl+C and Ctrl+D
 		return keyCancel, nil
@@ -147,10 +145,9 @@ func readKey(r *bufio.Reader) (key, error) {
 	}
 	switch b {
 	case '[', 'O':
-	case 0x03, 0x04: // after an Esc on its own
-		return keyCancel, nil
 	default:
-		return keyOther, nil
+		_ = r.UnreadByte() // it was just read
+		return readKey(r)
 	}
 	for {
 		if b, err = r.ReadByte(); err != nil {

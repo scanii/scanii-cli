@@ -234,8 +234,8 @@ FINDINGS
   Metadata  env=production, ticket=42
 ```
 
-It exits non-zero when there is no result for the ID, which is also the case for a scan that hasn't
-finished. Add `--wait 30` to give it up to 30 seconds.
+It exits non-zero when there is no result for the ID, which is what the API answers for a scan that
+hasn't finished. Add `--wait 30` to give it up to 30 seconds.
 
 Retrieve the processing trace for a result:
 
@@ -300,7 +300,8 @@ count covers them all. Empty files are not sent, because the API rejects them, a
 separately.
 
 `sc files process` and `sc files async` exit non-zero if any file could not be
-processed, so a scan that half-failed does not pass for a clean one in CI.
+processed, so a scan that half-failed does not pass for a clean one in CI. The
+same goes for a scan that is stopped, with Ctrl+C or SIGTERM.
 
 When the account runs out of credits, both stop instead of sending the rest of a folder. They wait for
 the files on their way, say how many were scanned and how many were not, and exit non-zero:
@@ -313,6 +314,9 @@ Error: this account is out of credits, so sc stopped. 7 of 60 files were scanned
 
 An account owner can change the plan in Billing on https://www.scanii.com.
 ```
+
+With `--archive-password` it leaves out how many were not, because it does not open the remaining
+archives to count their files.
 
 ### Encrypted ZIP archives
 
@@ -802,7 +806,7 @@ When using the emulator (Docker or binary), the default credentials are:
 
 Output is plain text without color when it is piped or when `NO_COLOR` is set. Terminals without 24-bit color get the closest of the 256 colors.
 
-The text is meant for people and can change in any release, so don't parse it. Use the exit code: 0 when `sc` did what you asked, non-zero when it didn't. `sc files process` exits 0 when it scanned everything, with or without findings.
+The text is meant for people and can change in any release, so don't parse it. Use the exit code: 0 when `sc` did what you asked, non-zero when it didn't. `sc files process` exits 0 when it scanned everything, with or without findings, so the exit code does not tell you whether a file is safe.
 
 ## Global flags
 

@@ -171,7 +171,7 @@ func CommandFor(name, args string) string {
 	if name == DefaultProfileName {
 		return "sc " + args
 	}
-	return fmt.Sprintf("sc -p %s %s", name, args)
+	return fmt.Sprintf("sc -p %s %s", terminal.Clean(name), args)
 }
 
 // CreateHint is the command that creates, or saves again, the named profile.
@@ -179,7 +179,7 @@ func CreateHint(name string) string {
 	if name == DefaultProfileName {
 		return "sc profile create"
 	}
-	return "sc profile create " + name
+	return "sc profile create " + terminal.Clean(name)
 }
 
 // Profile represents a CLI profile's settings.
