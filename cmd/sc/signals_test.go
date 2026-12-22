@@ -24,8 +24,8 @@ func TestStoppedScanFails(t *testing.T) {
 		"files async uploads",
 		"files fetch https://example.com/a.pdf",
 		"files retrieve --wait 60 abc",
-		"files process uploads --output json",
-		"files async uploads --output json",
+		"files process uploads --json",
+		"files async uploads --json",
 	} {
 		for sig, want := range map[syscall.Signal]int{syscall.SIGTERM: 1, syscall.SIGINT: 1, syscall.SIGQUIT: 1, syscall.SIGHUP: 129} {
 			if signal.Ignored(sig) {

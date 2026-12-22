@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
 
-// OutputFlag is the flag that picks between text and JSON.
-const OutputFlag = "output"
+// JSONFlag and JSONShorthand are the flag that asks for JSON in place of text.
+const (
+	JSONFlag      = "json"
+	JSONShorthand = "j"
+)
 
 // jsonOut is where the JSON goes. It is nil while the output is text.
 var jsonOut io.Writer
@@ -134,42 +137,45 @@ func escapeUnsafe(doc []byte) []byte {
 	return out.Bytes()
 }
 
-// OutputFormat is the value of the output flag.
-type OutputFormat string
-
-func (f *OutputFormat) String() string { return string(*f) }
-
-// Type is what the help calls the value.
-func (*OutputFormat) Type() string { return "format" }
-
-func (f *OutputFormat) Set(s string) error {
-	if s != "text" && s != "json" {
-		return errors.New("use text or json")
-	}
-	*f = OutputFormat(s)
-	return nil
-}
-
-// WantsJSON looks for the output flag in the arguments of a command. Errors have
-// to be JSON as well, and one in the flags comes up before they are all read.
+// WantsJSON looks for the JSON flag in the arguments of a command. Errors have to
+// be JSON as well, and one in the flags comes up before they are all read.
 func WantsJSON(args []string) bool {
 	// a shell that asks how to complete a line gets text
 	if len(args) > 0 && strings.HasPrefix(args[0], "__complete") {
 		return false
 	}
-	if end := slices.Index(args, "--"); end >= 0 {
-		args = args[:end]
-	}
 	want := false
-	for i, arg := range args {
-		value, found := strings.CutPrefix(arg, "--"+OutputFlag+"=")
-		if !found {
-			if arg != "--"+OutputFlag || i+1 == len(args) {
-				continue
-			}
-			value = args[i+1]
+	for _, arg := range args {
+		if arg == "--" {
+			break
 		}
-		want = value == "json"
+		if value, found := jsonFlagValue(arg); found {
+			on, err := strconv.ParseBool(value)
+			want = err != nil || on
+		}
 	}
 	return want
+}
+
+// jsonFlagValue returns the value of the JSON flag in arg: --json, --json=false,
+// -j, or among other short flags as in -ij.
+func jsonFlagValue(arg string) (value string, found bool) {
+	rest, found := strings.CutPrefix(arg, "--"+JSONFlag)
+	if !found {
+		if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") {
+			return "", false
+		}
+		// any other flag takes what follows as its value: -pj is the profile j
+		rest, found = strings.CutPrefix(strings.TrimLeft(arg[1:], "hiv"), JSONShorthand)
+		if !found {
+			return "", false
+		}
+		if !strings.HasPrefix(rest, "=") {
+			return "true", true
+		}
+	}
+	if rest == "" {
+		return "true", true
+	}
+	return strings.CutPrefix(rest, "=")
 }

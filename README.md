@@ -804,10 +804,10 @@ When using the emulator (Docker or binary), the default credentials are:
 
 ## JSON output
 
-Add `--output json` to any command to read its result from a script:
+Add `--json`, or `-j`, to any command to read its result from a script:
 
 ```shell
-sc files process uploads --output json
+sc files process uploads --json
 ```
 
 ```json
@@ -872,7 +872,7 @@ Only `no_findings` means that a file was scanned and nothing was found. Files th
 This only succeeds when every file in a folder was scanned and has no findings:
 
 ```shell
-sc files process uploads --output json | jq -e '.error == null and (.files | length > 0 and all(.result == "no_findings"))'
+sc files process uploads --json | jq -e '.error == null and (.files | length > 0 and all(.result == "no_findings"))'
 ```
 
 - `sha1` comes from the API. `sha256` is computed by `sc`, so it is `null` for `fetch` and `retrieve`, and for files that failed or were never sent.
@@ -918,7 +918,7 @@ With `--perf`, the `sc files` commands add `performance`: `requests`, `reused_co
 
 Output is plain text without color when it is piped or when `NO_COLOR` is set. Terminals without 24-bit color get the closest of the 256 colors.
 
-The text is meant for people and can change in any release, so don't parse it: use [`--output json`](#json-output). The exit code is 0 when `sc` did what you asked, non-zero when it didn't. `sc files process` exits 0 when it scanned everything, with or without findings, so the exit code does not tell you whether a file is safe.
+The text is meant for people and can change in any release, so don't parse it: use [`--json`](#json-output). The exit code is 0 when `sc` did what you asked, non-zero when it didn't. `sc files process` exits 0 when it scanned everything, with or without findings, so the exit code does not tell you whether a file is safe.
 
 ## Global flags
 
@@ -926,7 +926,7 @@ The text is meant for people and can change in any release, so don't parse it: u
 |------|-------------|
 | `-v, --verbose` | Enable debug logging |
 | `-p, --profile NAME` | Use a named profile (default: `default`) |
-| `--output FORMAT` | `text` (default) or [`json`](#json-output) |
+| `-j, --json` | Print the result as [JSON](#json-output), for scripts |
 
 ## All commands
 

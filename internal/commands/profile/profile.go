@@ -52,7 +52,7 @@ func createCommand() *cobra.Command {
 			if endpoint == "" && credentials == "" {
 				if terminal.IsJSON() {
 					return terminal.NewMessage("this asks questions, which JSON output has no place for. To save a key without questions, run:").
-						Line(2, terminal.Command(CreateHint(name)+" --endpoint api-us1.scanii.com --credentials KEY:SECRET --output json"))
+						Line(2, terminal.Command(CreateHint(name)+" --endpoint api-us1.scanii.com --credentials KEY:SECRET --json"))
 				}
 				return setUp(cmd.Context(), name)
 			}
