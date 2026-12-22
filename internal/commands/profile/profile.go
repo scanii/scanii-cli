@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,10 +41,10 @@ func createCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "create [name]",
-		Short: "Create or update a profile",
-		Args:  cobra.ExactArgs(1),
+		Short: "Create or update a profile, the default one when no name is given",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := ""
+			name := DefaultProfileName
 			if len(args) > 0 {
 				name = args[0]
 			}
@@ -85,10 +86,6 @@ func createCommand() *cobra.Command {
 				}
 				config.Endpoint = availableEndpoints[id-1]
 			} else {
-				// non-interactive mode: default to "default" if no name provided
-				if name == "" {
-					name = DefaultProfileName
-				}
 				if endpoint != "" {
 					config.Endpoint = endpoint
 				}
@@ -127,7 +124,9 @@ func listCommand() *cobra.Command {
 
 				terminal.Section("Profile: " + name)
 				terminal.KeyValue("Endpoint:", config.Endpoint)
-				terminal.KeyValue("Credentials:", config.Credentials)
+				// never the secret: this output ends up in screen shares and support messages
+				terminal.KeyValue("API key:", config.APIKey())
+				terminal.KeyValue("API secret:", "hidden")
 				terminal.KeyValue("Created At:", config.CreatedAt.Local().Format(time.RFC1123))
 				return nil
 			}
@@ -202,6 +201,14 @@ func deleteCommand() *cobra.Command {
 
 const DefaultProfileName = "default"
 
+// CreateHint is the command that creates, or saves again, the named profile.
+func CreateHint(name string) string {
+	if name == DefaultProfileName {
+		return "sc profile create"
+	}
+	return "sc profile create " + name
+}
+
 // Profile represents a CLI profile's settings.
 type Profile struct {
 	Endpoint    string    `json:"endpoint"`
@@ -249,11 +256,32 @@ func WithMaxConcurrency(n int) Option {
 	}
 }
 
-func (c *Profile) Client(opts ...Option) (*client.Client, error) {
-	dest := fmt.Sprintf("https://%s/v2.2", c.Endpoint)
-	if strings.HasPrefix(c.Endpoint, "localhost") {
-		dest = fmt.Sprintf("http://%s/v2.2", c.Endpoint)
+// isThisComputer reports whether endpoint, a host with an optional port, is this
+// computer, the only place credentials may be sent to without TLS. It parses the
+// endpoint the way the HTTP client will, so that "localhost.example.com" or
+// "localhost:4000@example.com" cannot pass for localhost.
+func isThisComputer(endpoint string) bool {
+	u, err := url.Parse("http://" + endpoint)
+	if err != nil {
+		return false
 	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1":
+		return true
+	case "::1":
+		return strings.HasPrefix(u.Host, "[")
+	default:
+		return false
+	}
+}
+
+// Client returns an API client for the profile's endpoint and credentials.
+func (c *Profile) Client(opts ...Option) (*client.Client, error) {
+	scheme := "https"
+	if isThisComputer(c.Endpoint) {
+		scheme = "http"
+	}
+	dest := fmt.Sprintf("%s://%s/v2.2", scheme, c.Endpoint)
 
 	// a command that makes one request has nothing to pool, so the default is
 	// what the transport would have used anyway
@@ -328,9 +356,9 @@ func Load(profileName string) (*Profile, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			if profileName == DefaultProfileName {
-				return nil, fmt.Errorf("no default profile configured, create one with: sc profile create")
+				return nil, fmt.Errorf("no default profile configured, create one with: %s", CreateHint(profileName))
 			}
-			return nil, fmt.Errorf("profile %q not found, create one with: sc profile create %s", profileName, profileName)
+			return nil, fmt.Errorf("profile %q not found, create one with: %s", profileName, CreateHint(profileName))
 		}
 		return nil, err
 	}

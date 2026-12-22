@@ -3,10 +3,12 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"strings"
 )
 
@@ -34,6 +36,11 @@ func New(baseURL string, opts ...ClientOption) (*Client, error) {
 			return nil, err
 		}
 	}
+	hc := *c.httpClient // the caller's own client keeps its policy
+	if hc.CheckRedirect == nil {
+		hc.CheckRedirect = readsOnly
+	}
+	c.httpClient = &hc
 	return c, nil
 }
 
@@ -141,6 +148,30 @@ type RetrieveTokenResult struct {
 	Token *AuthToken
 }
 
+// idPath builds the path of one resource. The ID is escaped, so that whatever it
+// holds can only ever name a resource of that kind: "../../files/x" is an unknown
+// token and not a file.
+func idPath(collection, id, suffix string) (string, error) {
+	// escaping leaves dots alone, and the others would address the collection
+	switch id {
+	case "", ".", "..":
+		return "", fmt.Errorf("%q is not a valid ID", id)
+	}
+	return collection + url.PathEscape(id) + suffix, nil
+}
+
+// readsOnly follows redirects for reads only. Repeating a DELETE somewhere
+// else would report on a resource that nobody asked to delete.
+func readsOnly(req *http.Request, via []*http.Request) error {
+	if via[0].Method != http.MethodGet {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}
+
 // do executes an HTTP request and returns the response metadata and body bytes.
 // Every exchange is timed, so that callers which care about where the wall clock
 // went can read it off the response.
@@ -148,8 +179,7 @@ func (c *Client) do(ctx context.Context, method, path, contentType string, body 
 	var t tracer
 	ctx = httptrace.WithClientTrace(ctx, t.trace())
 
-	url := c.baseURL + path
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return nil, nil, fmt.Errorf("creating request: %w", err)
 	}
@@ -284,7 +314,11 @@ func (c *Client) ProcessFileFetch(ctx context.Context, contentType string, body 
 
 // RetrieveFile retrieves a previously processed file result.
 func (c *Client) RetrieveFile(ctx context.Context, id string) (*RetrieveFileResult, error) {
-	resp, body, err := c.do(ctx, http.MethodGet, "/files/"+id, "", nil)
+	path, err := idPath("/files/", id, "")
+	if err != nil {
+		return nil, err
+	}
+	resp, body, err := c.do(ctx, http.MethodGet, path, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +335,11 @@ func (c *Client) RetrieveFile(ctx context.Context, id string) (*RetrieveFileResu
 
 // DeleteFile hard-deletes a previously processed file result.
 func (c *Client) DeleteFile(ctx context.Context, id string) (*DeleteFileResult, error) {
-	resp, _, err := c.do(ctx, http.MethodDelete, "/files/"+id, "", nil)
+	path, err := idPath("/files/", id, "")
+	if err != nil {
+		return nil, err
+	}
+	resp, _, err := c.do(ctx, http.MethodDelete, path, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +348,11 @@ func (c *Client) DeleteFile(ctx context.Context, id string) (*DeleteFileResult, 
 
 // DeleteFileTrace deletes the processing trace for a previously processed file.
 func (c *Client) DeleteFileTrace(ctx context.Context, id string) (*DeleteFileTraceResult, error) {
-	resp, _, err := c.do(ctx, http.MethodDelete, "/files/"+id+"/trace", "", nil)
+	path, err := idPath("/files/", id, "/trace")
+	if err != nil {
+		return nil, err
+	}
+	resp, _, err := c.do(ctx, http.MethodDelete, path, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +361,11 @@ func (c *Client) DeleteFileTrace(ctx context.Context, id string) (*DeleteFileTra
 
 // RetrieveTrace retrieves the processing trace for a previously processed file.
 func (c *Client) RetrieveTrace(ctx context.Context, id string) (*RetrieveTraceResult, error) {
-	resp, body, err := c.do(ctx, http.MethodGet, "/files/"+id+"/trace", "", nil)
+	path, err := idPath("/files/", id, "/trace")
+	if err != nil {
+		return nil, err
+	}
+	resp, body, err := c.do(ctx, http.MethodGet, path, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +407,11 @@ func (c *Client) CreateToken(ctx context.Context, contentType string, body io.Re
 
 // RetrieveToken retrieves an existing authentication token.
 func (c *Client) RetrieveToken(ctx context.Context, id string) (*RetrieveTokenResult, error) {
-	resp, body, err := c.do(ctx, http.MethodGet, "/auth/tokens/"+id, "", nil)
+	path, err := idPath("/auth/tokens/", id, "")
+	if err != nil {
+		return nil, err
+	}
+	resp, body, err := c.do(ctx, http.MethodGet, path, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +428,11 @@ func (c *Client) RetrieveToken(ctx context.Context, id string) (*RetrieveTokenRe
 
 // DeleteToken deletes an authentication token.
 func (c *Client) DeleteToken(ctx context.Context, id string) (*Response, error) {
-	resp, _, err := c.do(ctx, http.MethodDelete, "/auth/tokens/"+id, "", nil)
+	path, err := idPath("/auth/tokens/", id, "")
+	if err != nil {
+		return nil, err
+	}
+	resp, _, err := c.do(ctx, http.MethodDelete, path, "", nil)
 	if err != nil {
 		return nil, err
 	}

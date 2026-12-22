@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	sha1hash "crypto/sha1" //nolint:gosec
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -71,16 +72,9 @@ func (s *service) retrieve(ctx context.Context, id string) (*resultRecord, error
 		return nil, nil
 	}
 
-	r := resp.Result
-	return &resultRecord{
-		id:            *r.ID,
-		contentType:   *r.ContentType,
-		checksum:      *r.Checksum,
-		findings:      *r.Findings,
-		contentLength: uint64(*r.ContentLength),
-		creationDate:  *r.CreationDate,
-		metadata:      *r.Metadata,
-	}, nil
+	r := &resultRecord{}
+	r.fill(resp.Result)
+	return r, nil
 }
 
 // process is the main function that processes the files in the stream
@@ -228,9 +222,12 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				if result.StatusCode != http.StatusAccepted {
 					r.err = apiError(result.StatusCode, result.Header, result.Error)
 					slog.Debug("api error processing file", "path", path, "status", result.StatusCode, "error", r.err.Error())
+				} else if result.Pending == nil || result.Pending.ID == nil || *result.Pending.ID == "" {
+					r.err = errNoID
 				} else {
 					r.id = *result.Pending.ID
 					r.location = result.Header.Get("Location")
+					r.pending = true
 				}
 
 				consumer(r)
@@ -267,33 +264,18 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 					slog.Debug("api error processing file", "path", path, "status", result.StatusCode, "error", r.err.Error())
 					slog.Debug("skipping checksum verification, the api returned an error", "path", path)
 				} else {
-					pr := result.Result
-					r.id = *pr.ID
-					if pr.ContentType != nil {
-						r.contentType = *pr.ContentType
+					r.fill(result.Result)
+					if r.pending {
+						// a synchronous scan has nothing left to wait for
+						r.pending = false
+						r.err = errors.New("the API did not return a scan result for this file")
 					}
-					if pr.Checksum != nil {
-						r.checksum = *pr.Checksum
-					}
-					if pr.Findings != nil {
-						r.findings = *pr.Findings
-					}
-					if pr.ContentLength != nil {
-						r.contentLength = uint64(*pr.ContentLength)
-					}
-					if pr.CreationDate != nil {
-						r.creationDate = *pr.CreationDate
-					}
-					if pr.Metadata != nil {
-						r.metadata = *pr.Metadata
+					if r.err != nil {
+						consumer(r)
+						return nil
 					}
 
-					// a comparison is only meaningful with both sides in hand —
-					// treating a missing checksum as a mismatch would fail a file
-					// the API accepted just fine
 					switch {
-					case r.checksum == "":
-						slog.Warn("no checksum in response, skipping verification", "path", path)
 					case calculatedSha1 == "":
 						slog.Warn("no locally calculated checksum, skipping verification", "path", path)
 					case r.checksum != calculatedSha1:

@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+### Changed
+
+- These commands used to exit 0 and now exit non-zero, so check any script that relies on them (#118):
+  - `sc ping`, when the API doesn't answer with a 200, for example because it refuses the key.
+  - A mistyped subcommand, such as `sc files proces`.
+  - `sc files process`, when the API answers without a complete scan result.
+  - `sc files retrieve` and `sc files fetch --wait`, when the file could not be scanned.
+  - `sc auth-token delete`, when the API doesn't delete the token.
+  - Every command but `sc server`, when it is stopped with SIGTERM (#120).
+
+### Fixed
+
+- `sc files async` no longer prints "findings: none" or counts files as analyzed before they are scanned. It says the file was submitted and how to get the result, and with a directory it lists the ID of every file (#118).
+- `sc files retrieve` says that a scan is still running instead of printing "findings: none" (#118).
+- A scan that is stopped with SIGTERM, as CI does with a job that is canceled or takes too long, exits 1 as it does on Ctrl+C. It exited 0, which looked like a finished scan. So does every other command but `sc server`, which still exits 0 because that is how it ends (#120).
+- `sc files process` reports a result that carries an error, or that has no checksum or no findings list, as a failure instead of printing "findings: none" (#118).
+- `sc files retrieve` and `sc files fetch --wait` fail when the file could not be scanned, instead of printing "Result found" and exiting 0 (#118).
+- `sc files` commands report a response without an ID as an error instead of crashing (#118).
+- `--wait` stops at once when the API refuses the key, instead of asking again until it times out (#118).
+- `sc files fetch` suggests a `retrieve` command that keeps the `--profile` in use (#118).
+- `sc ping` prints an error and exits non-zero when the API refuses the key or answers with any other error, instead of "Ping successful" (#118).
+- `sc profile create` without a name creates the `default` profile, as the README and the "no default profile configured" message say (#118).
+- A mistyped subcommand prints an error with the closest command and exits non-zero, instead of printing the help page and exiting 0 (#118).
+- `sc auth-token delete` prints an error and exits non-zero when the API refuses, for example because the ID is wrong. Before, it said that the token was deleted while it could still be in use (#118).
+- `sc auth-token create` and `sc auth-token retrieve` report a response without a token as an error instead of crashing (#118).
+- `sc files delete` with an unknown ID prints only the error. The log line above it needs `-v` (#118).
+- Informational lines use the terminal's own text color instead of white, which can't be read on a light background (#118).
+
+### Security
+
+- `sc profile list <name>` shows the API key and no longer the secret. To read the secret back, use the profile file in `~/.config/scanii-cli/` (#117).
+- `sc` uses plain HTTP only when the endpoint is exactly `localhost`, `127.0.0.1` or `[::1]`, with any port, and HTTPS for everything else. Before, any host whose name started with `localhost` was sent credentials unencrypted, and `127.0.0.1` and `[::1]` did not work without TLS (#117).
+- An ID is escaped before it goes into a request, and a request that changes something is never repeated somewhere else because of a redirect. An ID such as `../../files/ID` could make `sc auth-token delete` delete a scan result and say that a token was deleted (#118).
+
 ## [1.14.0] — 2026-12-18
 
 ### Added

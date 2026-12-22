@@ -159,9 +159,10 @@ func Warn(message string) {
 	}
 }
 
-// Info prints a dim/faint message.
+// Info prints a message in the terminal's own text color, the only one sure to
+// be readable on both a dark and a light background.
 func Info(message string) {
-	_, _ = fmt.Fprintln(stdout, styled(White, message))
+	_, _ = fmt.Fprintln(stdout, message)
 }
 
 // List prints a numbered list of items.

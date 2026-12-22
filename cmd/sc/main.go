@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime/debug"
+	"strings"
 )
 
 var (
@@ -26,7 +27,14 @@ var (
 )
 
 func main() {
+	if err := rootCommand().Execute(); err != nil {
+		terminal.Error(err.Error())
+		os.Exit(1)
+	}
+}
 
+// rootCommand builds sc with all its commands.
+func rootCommand() *cobra.Command {
 	cobra.EnableCommandSorting = false
 
 	rootCmd := &cobra.Command{
@@ -45,12 +53,10 @@ func main() {
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
 
-			if err := agent.Listen(agent.Options{
-				ShutdownCleanup: true,
-			}); err != nil {
+			exitOnSignals(cmd.CommandPath() == "sc server")
+			if err := agent.Listen(agent.Options{}); err != nil {
 				panic(err)
 			}
-
 		},
 	}
 
@@ -82,9 +88,16 @@ func main() {
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(server.Command())
 
-	err := rootCmd.Execute()
-	if err != nil {
-		terminal.Error(err.Error())
-		os.Exit(1)
-	}
+	// cobra adds these two on Execute; adding them now lets the check below reach
+	// them too, "sc completion" has subcommands of its own
+	rootCmd.InitDefaultHelpCmd()
+	rootCmd.InitDefaultCompletionCmd()
+	rejectUnknownSubcommands(rootCmd)
+
+	// that made the groups runnable in cobra's eyes, but "sc files [flags]" on its
+	// own still does nothing, so keep it out of the usage
+	rootCmd.SetUsageTemplate(strings.Replace(rootCmd.UsageTemplate(),
+		"{{if .Runnable}}", "{{if and .Runnable (not .HasSubCommands)}}", 1))
+
+	return rootCmd
 }

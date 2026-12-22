@@ -61,7 +61,7 @@ func callFileDelete(ctx context.Context, c *client.Client, id string, timings *p
 		timings.addResponse(&resp.Response)
 	}
 	if resp.StatusCode != http.StatusNoContent {
-		slog.Error("failed to delete processing result", "id", id, "status", resp.StatusCode)
+		slog.Debug("failed to delete processing result", "id", id, "status", resp.StatusCode)
 		return false, fmt.Errorf("failed to delete processing result %s, status code %d", id, resp.StatusCode)
 	}
 	return true, nil

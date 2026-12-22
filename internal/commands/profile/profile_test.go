@@ -444,3 +444,34 @@ func TestWithMaxConcurrency(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlyThisComputerIsReachedOverHTTP(t *testing.T) {
+	for endpoint, want := range map[string]bool{
+		"localhost":                  true,
+		"localhost:4000":             true,
+		"127.0.0.1":                  true,
+		"127.0.0.1:8080":             true,
+		"[::1]":                      true,
+		"[::1]:4000":                 true,
+		"api-us1.scanii.com":         false,
+		"localhost.example.com":      false,
+		"localhost.example.com:4000": false,
+		"localhost-example.com":      false,
+		"localhost4000":              false,
+		"localhost:4000@example.com": false,
+		"localhost@example.com":      false,
+		"127.0.0.1.example.com":      false,
+		"127.0.0.2":                  false,
+		"0.0.0.0:4000":               false,
+		"[::2]:4000":                 false,
+		"::1":                        false,
+		"example.com/localhost":      false,
+		"example.com#localhost":      false,
+		`example.com\localhost`:      false,
+		"":                           false,
+	} {
+		if got := isThisComputer(endpoint); got != want {
+			t.Errorf("isThisComputer(%q) = %t, want %t", endpoint, got, want)
+		}
+	}
+}

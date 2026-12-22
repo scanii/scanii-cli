@@ -1,11 +1,13 @@
 package file
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -221,6 +223,7 @@ func process(
 	// completed, so that a single large file — or a directory of a few of them —
 	// advances smoothly instead of flipping from 0 to 100%.
 	tracker := newProgressTracker(ctx, isDirectory, filesTotal, bytesTotal, filepath.Base(path))
+	tracker.async = async
 	defer tracker.stop()
 
 	// With --archive-password the totals above count the archives themselves: an
@@ -257,6 +260,8 @@ func process(
 	findings := &findingsReport{}
 	failures := &failureReport{}
 	timings := &perfReport{}
+	// an async run has no findings to report, only the ids to ask for them with
+	var submitted []resultRecord
 
 	// results arrive from one goroutine per in-flight file, and a failure is
 	// reported in two writes — clearing the progress bar, then the message
@@ -303,6 +308,11 @@ func process(
 			filesWithFindings.Add(1)
 			findings.add(&result)
 		}
+		if result.pending {
+			reportMu.Lock()
+			submitted = append(submitted, resultRecord{id: result.id, path: result.path})
+			reportMu.Unlock()
+		}
 		if isDirectory {
 			slog.Debug("progress", "files_started", filesStarted.Load(), "files_finished", filesFinished.Load(), "files_failed", filesFailed.Load(), "files_with_findings", filesWithFindings.Load(), "total_files", filesTotal+extraFiles.Load())
 			tracker.fileDone(filesFinished.Load() + filesFailed.Load())
@@ -333,10 +343,17 @@ func process(
 		timings.print(elapsed)
 	}
 
-	fmt.Println()
-	terminal.Success(fmt.Sprintf("Completed in %s, %s file(s) analyzed. Throughput %s/s", terminal.FormatDuration(elapsed), terminal.FormatNumber(int64(filesFinished.Load())), terminal.FormatBytes(uint64(throughput)))) // #nosec G115 -- a file count and a non-negative throughput
-
+	verb := "analyzed"
 	counts := fmt.Sprintf("Files with findings: %d, unable to process: %d and successfully processed: %d", filesWithFindings.Load(), filesFailed.Load(), filesFinished.Load())
+	if async {
+		printSubmitted(submitted, profileName, isDirectory)
+		verb = "submitted"
+		counts = fmt.Sprintf("Submitted: %d, unable to submit: %d", filesFinished.Load(), filesFailed.Load())
+	}
+
+	fmt.Println()
+	terminal.Success(fmt.Sprintf("Completed in %s, %s file(s) %s. Throughput %s/s", terminal.FormatDuration(elapsed), terminal.FormatNumber(int64(filesFinished.Load())), verb, terminal.FormatBytes(uint64(throughput)))) // #nosec G115 -- a file count and a non-negative throughput
+
 	if filesFailed.Load() > 0 {
 		// a green checkmark next to "unable to process: 6" reads as success
 		terminal.Warn(counts)
@@ -366,6 +383,30 @@ func process(
 	}
 
 	return fmt.Errorf("%d of %d file(s) could not be processed", filesFailed.Load(), filesTotal+extraFiles.Load())
+}
+
+// printSubmitted says how to get the results of an async run, which are not
+// ready yet. listAll lists the id of every file, for a directory run, which has
+// not shown any; an archive holds several files too, so it gets the list as well.
+func printSubmitted(submitted []resultRecord, profileName string, listAll bool) {
+	if len(submitted) == 0 {
+		return
+	}
+
+	id := submitted[0].id
+	if len(submitted) > 1 || listAll {
+		slices.SortFunc(submitted, func(a, b resultRecord) int { return cmp.Compare(a.path, b.path) })
+		rows := make([][]string, 0, len(submitted))
+		for i := range submitted {
+			rows = append(rows, []string{submitted[i].id, submitted[i].path})
+		}
+		terminal.Section("Submitted files")
+		terminal.Table([]string{"id", "file"}, rows)
+		id = "ID"
+	}
+
+	fmt.Println()
+	terminal.Info("Submitted, not scanned yet. Get the result with: " + retrieveHint(profileName, id))
 }
 
 const (
