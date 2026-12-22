@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
@@ -40,12 +41,15 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 				return err
 			}
 
+			if terminal.IsJSON() {
+				return terminal.WriteJSON(newAccountJSON(config, account))
+			}
 			printAccount(account)
 			return nil
 		},
 	}
 
-	return cmd
+	return cli.WithJSON(cmd)
 }
 
 func callAccountEndpoint(ctx context.Context, c *client.Client, profileName string) (*client.AccountInfo, error) {

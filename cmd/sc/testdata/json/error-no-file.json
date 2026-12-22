@@ -1,0 +1,7 @@
+{
+  "error": {
+    "message": "there's no file or folder at nope.pdf. Check the path and try again.",
+    "status": null,
+    "request_id": null
+  }
+}

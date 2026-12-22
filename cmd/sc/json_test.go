@@ -1,0 +1,46 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestJSONErrors(t *testing.T) {
+	c := newCLI(t)
+	for args, want := range map[string]string{
+		"--output json files proces a.pdf":   `there's no "proces" command. Did you mean sc files process?`,
+		"files process --nope --output=json": "--nope",
+		"files process --output json":        "which file or folder?",
+		"server --output json":               "sc server has no JSON output",
+		"--output json -v completion bash":   "sc completion bash has no JSON output",
+		"ping -p --output=json":              "--output is where the value of another flag should be",
+	} {
+		r := c.run(t, strings.Fields(args)...)
+		r.mustFail(t)
+		var got struct{ Error struct{ Message string } }
+		if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
+			t.Errorf("%s: stdout is not JSON: %s\n%s", args, err, r.stdout)
+		}
+		contains(t, got.Error.Message, want)
+		if r.stderr != "" {
+			t.Errorf("%s: unexpected stderr: %q", args, r.stderr)
+		}
+	}
+
+	r := c.run(t, "ping", "--output", "yaml")
+	r.mustFail(t)
+	contains(t, r.stderr, "use text or json")
+	// a success without a document would leave a script with nothing to go by
+	for _, args := range []string{"ping --help", "files", "", "--version"} {
+		r = c.run(t, append(strings.Fields(args), "--output", "json")...)
+		r.mustFail(t)
+		contains(t, r.stdout, "this has no JSON output")
+		if !json.Valid([]byte(r.stdout)) {
+			t.Errorf("%q: stdout is not JSON: %s", args, r.stdout)
+		}
+	}
+	r = c.run(t, "__complete", "files", "process", "--output", "json", "")
+	r.mustSucceed(t)
+	contains(t, r.stdout, ":")
+}

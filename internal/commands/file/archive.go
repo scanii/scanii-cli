@@ -84,6 +84,9 @@ type workItem struct {
 	// path is the file to open. Empty for an entry, whose content is data.
 	path string
 	data []byte
+	// size is what is known of the size before the item is opened, zero when
+	// nothing is.
+	size int64
 	// filename is what the API is told the file is called. It defaults to the
 	// base name of path.
 	filename string
@@ -153,6 +156,10 @@ type feeder struct {
 	// optional hooks for the progress bookkeeping of the caller
 	onExtraItem   func()
 	onArchiveRead func(size uint64)
+	onEmptyEntry  func(name string)
+
+	// cut is set when the run ended before everything in a file was sent
+	cut bool
 }
 
 func newFeeder(ctx context.Context, archive archiveOptions, out chan<- workItem) *feeder {
@@ -170,13 +177,16 @@ func (f *feeder) send(it workItem) bool {
 	case f.out <- it:
 		return true
 	case <-f.ctx.Done():
+		f.cut = true
 		it.finish()
 		return false
 	}
 }
 
-// feed sends what a walked file turns into.
-func (f *feeder) feed(p string, size int64) {
+// feed sends what a walked file turns into, and reports false when the run
+// ended before all of it was sent. A size of zero is one that is not known.
+func (f *feeder) feed(p string, size int64) bool {
+	f.cut = false
 	if f.archive.enabled() {
 		isZip, err := hasZipMagic(p)
 		if err != nil {
@@ -185,10 +195,12 @@ func (f *feeder) feed(p string, size int64) {
 		}
 		if isZip {
 			f.expand(p, size)
-			return
+			return !f.cut
 		}
 	}
-	f.send(pathItem(p))
+	item := pathItem(p)
+	item.size = size
+	return f.send(item)
 }
 
 // guard runs a call into the ZIP library, which panics on some malformed
@@ -271,6 +283,7 @@ func (f *feeder) expand(archivePath string, size int64) {
 	var archiveBytes int64
 	for _, zf := range zr.File {
 		if f.ctx.Err() != nil {
+			f.cut = true
 			return
 		}
 		info, err := inspect(zf)
@@ -285,6 +298,7 @@ func (f *feeder) expand(archivePath string, size int64) {
 
 		held := f.weigh(info.declared)
 		if f.budget.Acquire(f.ctx, held) != nil {
+			f.cut = true
 			return
 		}
 
@@ -303,6 +317,9 @@ func (f *feeder) expand(archivePath string, size int64) {
 			// the API rejects empty content with a 400, as for an empty file on disk
 			f.budget.Release(held)
 			slog.Debug("ignoring empty archive entry", "path", name)
+			if f.onEmptyEntry != nil {
+				f.onEmptyEntry(name)
+			}
 		case archiveBytes > f.archive.maxArchiveSize:
 			f.budget.Release(held)
 			fail(archivePath, fmt.Errorf("archive expands to more than --max-archive-size (%d bytes)", f.archive.maxArchiveSize))
@@ -312,12 +329,14 @@ func (f *feeder) expand(archivePath string, size int64) {
 			if real < held {
 				f.budget.Release(held - real)
 			} else if real > held && f.budget.Acquire(f.ctx, real-held) != nil {
+				f.cut = true
 				f.budget.Release(held)
 				return
 			}
 			if !emit(workItem{
 				name:     name,
 				data:     data,
+				size:     int64(len(data)),
 				filename: entryFilename(info.name),
 				metadata: map[string]string{"archive": archiveName, "entry": truncate(terminal.Clean(info.name), maxEntryMetadata)},
 				release:  func() { f.budget.Release(real) },

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	sha1hash "crypto/sha1" //nolint:gosec
+	sha256hash "crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,8 @@ type processOptions struct {
 	callback       string
 	async          bool
 	metadata       map[string]string
+	// sha256 asks for the SHA-256 of every file, which the API does not return
+	sha256 bool
 	// onBytes, when set, is called with the number of file bytes handed to the
 	// HTTP transport. It is called from one goroutine per in-flight file.
 	onBytes func(n uint64)
@@ -80,7 +83,7 @@ func (s *service) retrieve(ctx context.Context, id string) (*resultRecord, error
 
 // process is the main function that processes the files in the stream
 // Once the API says that the account is out of credits, no other file is sent: the ones already on their way are waited for,
-// and the rest of the stream is read without reporting it to the consumer.
+// and the rest of the stream is only reported to the consumer, with errOutOfCredits.
 // an error is returned only in catastrophic situations, individual file errors are recorded in the resultRecord and passed to the consumer for handling
 func (s *service) process(ctx context.Context, stream chan workItem, opts processOptions, consumer consumer) error {
 
@@ -91,12 +94,16 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 	for item := range stream {
 		g.Go(func() error {
 			defer item.finish()
-			if outOfCredits.Load() {
-				return nil
-			}
 
 			path := item.name
 			r := resultRecord{path: path}
+			r.setSize(item.size)
+
+			if outOfCredits.Load() {
+				r.err = errOutOfCredits
+				consumer(r)
+				return nil
+			}
 
 			// an item that already failed upstream, an archive that would not open,
 			// has nothing to upload; it is reported like any other failed file
@@ -117,15 +124,21 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 					return nil
 				}
 				src = fd
+				// the walk does not follow links, opening does
+				if st, err := fd.Stat(); err == nil && st.Mode().IsRegular() {
+					r.setSize(st.Size())
+				}
 			} else {
 				src = io.NopCloser(bytes.NewReader(item.data))
 			}
 
 			metadata := item.mergeMetadata(opts.metadata)
+			r.metadata = metadata
 
 			type writerResult struct {
-				sha1 string
-				err  error
+				sha1   string
+				sha256 string
+				err    error
 			}
 
 			pipeReader, pipeWriter := io.Pipe()
@@ -138,7 +151,11 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				defer func() { _ = src.Close() }()
 
 				sha1 := sha1hash.New() //nolint:gosec
+				sha256 := sha256hash.New()
 				fdAndShaReader := io.TeeReader(src, sha1)
+				if opts.sha256 {
+					fdAndShaReader = io.TeeReader(fdAndShaReader, sha256)
+				}
 				// bytes held in memory were counted when their archive was opened
 				if opts.onBytes != nil && item.path != "" {
 					fdAndShaReader = &progressReader{reader: fdAndShaReader, onBytes: opts.onBytes}
@@ -184,7 +201,11 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 					return
 				}
 
-				writeDone <- writerResult{sha1: fmt.Sprintf("%x", sha1.Sum(nil))}
+				res := writerResult{sha1: fmt.Sprintf("%x", sha1.Sum(nil))}
+				if opts.sha256 {
+					res.sha256 = fmt.Sprintf("%x", sha256.Sum(nil))
+				}
+				writeDone <- res
 			}()
 
 			waitForWriter := func() writerResult {
@@ -232,7 +253,7 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 
 				if result.OutOfCredits() {
 					outOfCredits.Store(true)
-					r.err = errOutOfCredits
+					r.err = result.Explain(errOutOfCredits, "")
 				} else if result.StatusCode != http.StatusAccepted {
 					r.err = apiError(result.StatusCode, result.Header, result.Error)
 					slog.Debug("api error processing file", "path", path, "status", result.StatusCode, "error", r.err.Error())
@@ -241,6 +262,7 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				} else {
 					r.id = *result.Pending.ID
 					r.pending = true
+					r.sha256 = writeRes.sha256
 				}
 
 				consumer(r)
@@ -275,7 +297,7 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 
 				if result.OutOfCredits() {
 					outOfCredits.Store(true)
-					r.err = errOutOfCredits
+					r.err = result.Explain(errOutOfCredits, "")
 				} else if result.StatusCode != http.StatusCreated {
 					// there is no result to check the checksum against, and the
 					// error the API returned is the one worth reporting
@@ -302,6 +324,9 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 						r.err = fmt.Errorf("checksum mismatch, expected %s, actual %s", calculatedSha1, r.checksum)
 					default:
 						slog.Debug("checksum verified", "expected", calculatedSha1, "actual", r.checksum)
+					}
+					if r.err == nil {
+						r.sha256 = writeRes.sha256
 					}
 				}
 

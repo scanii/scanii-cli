@@ -54,6 +54,9 @@ func fetchCommand(ctx context.Context, profileName, metadata *string, perf *bool
 				return err
 			}
 			if wait <= 0 {
+				if terminal.IsJSON() {
+					return writeOne(config, sent, time.Since(start), timings.json(*perf), nil)
+				}
 				terminal.Print()
 				printSentOne(sent, *profileName)
 				return nil
@@ -62,11 +65,17 @@ func fetchCommand(ctx context.Context, profileName, metadata *string, perf *bool
 			result, err := callFileRetrieve(ctx, c, sent.id, wait, *profileName, timings)
 			if err != nil {
 				// the scan goes on without us, and this is the only place that has its ID
+				if terminal.IsJSON() {
+					return writeOne(config, sent, time.Since(start), timings.json(*perf), err)
+				}
 				terminal.Print()
 				printSentOne(sent, *profileName)
 				return err
 			}
 			result.path = sent.path
+			if terminal.IsJSON() {
+				return writeOne(config, result, time.Since(start), timings.json(*perf), nil)
+			}
 			return printStored(result, *profileName)
 		},
 	}
@@ -74,7 +83,7 @@ func fetchCommand(ctx context.Context, profileName, metadata *string, perf *bool
 	cmd.PersistentFlags().StringVar(&callback, "callback", "", "Callback URL to be invoked when processing is complete")
 	cmd.PersistentFlags().IntVarP(&wait, "wait", "w", 0, "Seconds to poll for the result before giving up")
 
-	return cmd
+	return cli.WithJSON(cmd)
 }
 
 // callFilesFetch processes a remote url.
@@ -112,7 +121,7 @@ func callFilesFetch(ctx context.Context, c *client.Client, location, callback, m
 	if result.Pending == nil || result.Pending.ID == nil || *result.Pending.ID == "" {
 		return nil, errNoID
 	}
-	return &resultRecord{id: *result.Pending.ID, path: location, pending: true}, nil
+	return &resultRecord{id: *result.Pending.ID, path: location, metadata: m, pending: true}, nil
 }
 
 func runLocationProcess(ctx context.Context, c *client.Client, location, callback, metadata string) (*resultRecord, error) {

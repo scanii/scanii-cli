@@ -541,21 +541,27 @@ func refusing(t *testing.T, accepted int32, reason string) (endpoint string, req
 			_, _ = w.Write([]byte(`{"error":"Please accept our apologies but this ` + reason + `"}`))
 			return
 		}
-		body, _ := io.ReadAll(r.Body)
 		if strings.HasSuffix(r.URL.Path, "/async") {
+			_, _ = io.Copy(io.Discard, r.Body)
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"id":"abc"}`))
 			return
 		}
-		_, content, _ := strings.Cut(string(body), "\r\n\r\n")
-		content, _, _ = strings.Cut(content, "\r\n")
-		findings := "[]"
-		if strings.Contains(content, "bad") {
-			findings = `["content.malicious.test"]`
-		}
-		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprintf(w, `{"id":"abc","checksum":"%x","findings":%s}`, sha1.Sum([]byte(content)), findings) // #nosec G401 -- what the API returns
+		scanned(w, r)
 	}), requests
+}
+
+// scanned answers with a result that has findings when the file says "bad".
+func scanned(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	_, content, _ := strings.Cut(string(body), "\r\n\r\n")
+	content, _, _ = strings.Cut(content, "\r\n")
+	findings := "[]"
+	if strings.Contains(content, "bad") {
+		findings = `["content.malicious.test"]`
+	}
+	w.WriteHeader(http.StatusCreated)
+	_, _ = fmt.Fprintf(w, `{"id":"abc","checksum":"%x","findings":%s}`, sha1.Sum([]byte(content)), findings) // #nosec G401 -- what the API returns
 }
 
 const billing = "\nAn account owner can change the plan in Billing on https://www.scanii.com.\n"

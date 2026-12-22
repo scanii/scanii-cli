@@ -94,12 +94,14 @@ func Bar(done, total float64, width int) string {
 // result, or bidirectional overrides that disguise an extension.
 func Clean(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if isUnsafe(r) {
 			return '?'
 		}
 		return r
 	}, s)
 }
+
+func isUnsafe(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
 
 // Message is an error meant to be read by a person: what went wrong, and what to
 // do next with the commands to run in bold.

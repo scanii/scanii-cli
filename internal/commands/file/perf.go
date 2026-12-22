@@ -83,6 +83,10 @@ func (p *perfReport) mean() (avg client.Timings, requests int) {
 // run, which is only comparable to a single request: a directory run overlaps
 // its requests, so its elapsed time is not their sum.
 func (p *perfReport) print(elapsed time.Duration) {
+	// which has it in the result
+	if terminal.IsJSON() {
+		return
+	}
 	mean, requests := p.mean()
 
 	p.mu.Lock()

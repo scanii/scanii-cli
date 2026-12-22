@@ -1,0 +1,29 @@
+{
+  "endpoint": "ENDPOINT",
+  "region": null,
+  "files": [
+    {
+      "path": "https://example.com/a.pdf?x=1&y=2",
+      "result": "pending",
+      "findings": null,
+      "error": null,
+      "id": "locked",
+      "scanned_at": null,
+      "content_type": null,
+      "size": null,
+      "sha1": null,
+      "sha256": null,
+      "metadata": {}
+    }
+  ],
+  "summary": {
+    "files": 1,
+    "findings": 0,
+    "no_findings": 0,
+    "failed": 0,
+    "pending": 1,
+    "not_scanned": 0,
+    "duration_ms": "TIME"
+  },
+  "error": null
+}

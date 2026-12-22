@@ -1,0 +1,50 @@
+{
+  "endpoint": "ENDPOINT",
+  "region": null,
+  "files": [
+    {
+      "path": "uploads/huge.iso",
+      "result": "failed",
+      "findings": null,
+      "error": {
+        "message": "File is too large",
+        "status": 413,
+        "request_id": "REQUEST_ID"
+      },
+      "id": null,
+      "scanned_at": null,
+      "content_type": null,
+      "size": 4,
+      "sha1": null,
+      "sha256": null,
+      "metadata": {}
+    },
+    {
+      "path": "uploads/odd.txt",
+      "result": "failed",
+      "findings": null,
+      "error": {
+        "message": "the API did not return a scan result for this file",
+        "status": null,
+        "request_id": "REQUEST_ID"
+      },
+      "id": "abc",
+      "scanned_at": null,
+      "content_type": null,
+      "size": 3,
+      "sha1": "123",
+      "sha256": null,
+      "metadata": {}
+    }
+  ],
+  "summary": {
+    "files": 2,
+    "findings": 0,
+    "no_findings": 0,
+    "failed": 2,
+    "pending": 0,
+    "not_scanned": 0,
+    "duration_ms": "TIME"
+  },
+  "error": null
+}

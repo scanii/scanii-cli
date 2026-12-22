@@ -29,9 +29,9 @@ func Command() *cobra.Command {
 		Long:  "Manage multiple CLI profiles with different API credentials and endpoints",
 	}
 
-	cmd.AddCommand(createCommand())
-	cmd.AddCommand(listCommand())
-	cmd.AddCommand(deleteCommand())
+	cmd.AddCommand(cli.WithJSON(createCommand()))
+	cmd.AddCommand(cli.WithJSON(listCommand()))
+	cmd.AddCommand(cli.WithJSON(deleteCommand()))
 
 	return cmd
 }
@@ -50,11 +50,19 @@ func createCommand() *cobra.Command {
 			}
 
 			if endpoint == "" && credentials == "" {
+				if terminal.IsJSON() {
+					return terminal.NewMessage("this asks questions, which JSON output has no place for. To save a key without questions, run:").
+						Line(2, terminal.Command(CreateHint(name)+" --endpoint api-us1.scanii.com --credentials KEY:SECRET --output json"))
+				}
 				return setUp(cmd.Context(), name)
 			}
 
-			if err := save(name, &Profile{Endpoint: endpoint, Credentials: credentials}); err != nil {
+			config := &Profile{Endpoint: endpoint, Credentials: credentials}
+			if err := save(name, config); err != nil {
 				return err
+			}
+			if terminal.IsJSON() {
+				return terminal.WriteJSON(createdJSON{Name: name, PlaceJSON: config.Place(), APIKey: config.APIKey()})
 			}
 			terminal.Success(savedAs(name) + ". The API key wasn't checked.")
 			terminal.Print()
@@ -80,6 +88,9 @@ func listCommand() *cobra.Command {
 				config, err := Load(name)
 				if err != nil {
 					return err
+				}
+				if terminal.IsJSON() {
+					return terminal.WriteJSON(listJSON{[]profileJSON{newProfileJSON(name, config)}})
 				}
 
 				key := terminal.Clean(config.APIKey())
@@ -108,6 +119,7 @@ func listCommand() *cobra.Command {
 			}
 
 			var rows [][]string
+			list := listJSON{Profiles: []profileJSON{}}
 			var unreadable []string
 			for _, entry := range entries {
 				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
@@ -119,9 +131,16 @@ func listCommand() *cobra.Command {
 					unreadable = append(unreadable, terminal.Clean(fmt.Sprintf("can't read the %s profile: %s", name, err)))
 					continue
 				}
+				list.Profiles = append(list.Profiles, newProfileJSON(name, config))
 				rows = append(rows, []string{terminal.Clean(name), terminal.Clean(config.Endpoint), terminal.Clean(config.APIKey())})
 			}
 
+			if terminal.IsJSON() {
+				for _, u := range unreadable {
+					terminal.Warn(u)
+				}
+				return terminal.WriteJSON(list)
+			}
 			terminal.Print()
 			if len(rows) > 0 {
 				terminal.Print(terminal.Strong("Profiles"))
@@ -158,6 +177,9 @@ func deleteCommand() *cobra.Command {
 				return err
 			}
 
+			if terminal.IsJSON() {
+				return terminal.WriteJSON(deletedJSON{Name: name, Deleted: true})
+			}
 			terminal.Success(fmt.Sprintf("Profile %q deleted", name))
 			return nil
 		},

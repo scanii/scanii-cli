@@ -1,0 +1,29 @@
+{
+  "endpoint": "ENDPOINT",
+  "region": null,
+  "files": [
+    {
+      "path": null,
+      "result": "no_findings",
+      "findings": [],
+      "error": null,
+      "id": "RESULT_ID",
+      "scanned_at": "DATE",
+      "content_type": "text/plain; charset=utf-8",
+      "size": 5,
+      "sha1": "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d",
+      "sha256": null,
+      "metadata": {}
+    }
+  ],
+  "summary": {
+    "files": 1,
+    "findings": 0,
+    "no_findings": 1,
+    "failed": 0,
+    "pending": 0,
+    "not_scanned": 0,
+    "duration_ms": "TIME"
+  },
+  "error": null
+}

@@ -802,11 +802,123 @@ When using the emulator (Docker or binary), the default credentials are:
 | API Key | `key` |
 | API Secret | `secret` |
 
+## JSON output
+
+Add `--output json` to any command to read its result from a script:
+
+```shell
+sc files process uploads --output json
+```
+
+```json
+{
+  "endpoint": "api-us1.scanii.com",
+  "region": "us1",
+  "files": [
+    {
+      "path": "uploads/eicar.txt",
+      "result": "findings",
+      "findings": ["content.malicious.eicar-test-signature"],
+      "error": null,
+      "id": "8bcbd200817a43398023d4236ccf3830",
+      "scanned_at": "2026-12-22T16:40:02Z",
+      "content_type": "text/plain",
+      "size": 68,
+      "sha1": "3395856ce81f2b7382dee72602f798b642f14140",
+      "sha256": "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f",
+      "metadata": {}
+    },
+    {
+      "path": "uploads/huge.iso",
+      "result": "failed",
+      "findings": null,
+      "error": { "message": "File is too large", "status": 413, "request_id": "req_9f3a1c" },
+      "id": null,
+      "scanned_at": null,
+      "content_type": null,
+      "size": 5368709120,
+      "sha1": null,
+      "sha256": null,
+      "metadata": {}
+    }
+  ],
+  "summary": { "files": 2, "findings": 1, "no_findings": 0, "failed": 1, "pending": 0, "not_scanned": 0, "duration_ms": 1840 },
+  "error": null
+}
+```
+
+- A run prints one JSON object to stdout. Progress, warnings and logs go to stderr.
+- Every field is always there. `null` means that it is not known, `[]` that there are none.
+- Exit codes are the same as with text, so findings still exit 0. Look at `result`.
+- Dates are RFC 3339 in UTC, to the second except in a trace. Sizes are in bytes, and names that end in `_ms` are in milliseconds.
+- `region` is `null` when the endpoint isn't one of Scanii's, as with the emulator.
+- The secret of an API key is never printed.
+- Fields can be added in any release. Changing or removing one takes a new major version, so ignore the fields you don't know. The text of a `message` can change.
+
+### What came of a file
+
+Every file is listed in `files`, sorted by `path`, and `result` is one of these:
+
+| `result` | Meaning | `findings` |
+|----------|---------|------------|
+| `findings` | Scanned, and something was found | the list |
+| `no_findings` | Scanned, and nothing was found | `[]` |
+| `failed` | Could not be read or scanned, `error` says why | `null` |
+| `pending` | Sent, but there is no result yet. Get it with `sc files retrieve ID` | `null` |
+| `not_scanned` | Never scanned: the file is empty, is hidden and `--ignore-hidden` was used on it, or was left when the account ran out of credits | `null` |
+
+Only `no_findings` means that a file was scanned and nothing was found. Files that `--ignore-hidden` leaves out of a folder are not listed.
+
+This only succeeds when every file in a folder was scanned and has no findings:
+
+```shell
+sc files process uploads --output json | jq -e '.error == null and (.files | length > 0 and all(.result == "no_findings"))'
+```
+
+- `sha1` comes from the API. `sha256` is computed by `sc`, so it is `null` for `fetch` and `retrieve`, and for files that failed or were never sent.
+- `path` is the link for `fetch`, and `null` for `retrieve`. A path that isn't valid UTF-8 has `�` in place of the invalid bytes.
+- With `--archive-password`, the files in an archive are listed as `archive.zip!name`, twice if it holds two with the same name. An archive that wasn't read to its end because the credits ran out is also listed itself, as `not_scanned`.
+
+### Errors
+
+The `error` next to `files` says what stopped a run that has something to show for it, for example the account running out of credits half way through a folder. Files can then be missing from the list if a folder couldn't be read, and `message` says so. A command that fails outright prints only the error:
+
+```json
+{
+  "error": {
+    "message": "there's no token with this ID. It may have expired, or been deleted already.",
+    "status": 404,
+    "request_id": "req_9f3a1c"
+  }
+}
+```
+
+`status` is the HTTP status the API answered with, and `request_id` is what to quote to support. Both are `null` when the API had no part in it.
+
+### Each command
+
+| Command | JSON |
+|---------|------|
+| `sc files process`, `async`, `fetch`, `retrieve` | As above. `fetch` and `retrieve` have one entry in `files` |
+| `sc files trace` | `endpoint`, `region`, `id`, `events`: a list of `timestamp`, `message` |
+| `sc files delete`, `delete-trace`, `sc auth-token delete` | `endpoint`, `region`, `id`, `deleted` |
+| `sc auth-token create`, `retrieve` | `endpoint`, `region`, `id`, `created_at`, `expires_at`. The `id` is the token itself, so keep it out of logs |
+| `sc ping` | `endpoint`, `region`, `api_key`, `duration_ms` |
+| `sc account` | `endpoint`, `region`, `name`, `created_at`, `credits`: `left`, `total`, `keys`: a list of `api_key`, `active`, `last_used_at`, `detects`, `users`: a list of `email`, `last_sign_in_at` |
+| `sc profile list` | `profiles`: a list of `name`, `endpoint`, `region`, `api_key`, `created_at` |
+| `sc profile create` | `name`, `endpoint`, `region`, `api_key`, `checked`. Needs `--endpoint` and `--credentials`. `checked` is `false`: the key is saved without trying it |
+| `sc profile delete` | `name`, `deleted` |
+| `sc version` | `version`, `built_at`, `go`, `os`, `arch` |
+
+With `--perf`, the `sc files` commands add `performance`: `requests`, `reused_connections`, `request_id` when there was only one request, and the mean `dns_ms`, `connect_ms`, `tls_ms`, `request_transfer_ms`, `server_processing_ms`, `response_transfer_ms` and `total_ms`. A phase that didn't happen is `null`.
+
+`sc server`, `sc completion` and help have no result to print, so they fail with an error when used with the flag.
+
 ## Colors and scripts
 
 Output is plain text without color when it is piped or when `NO_COLOR` is set. Terminals without 24-bit color get the closest of the 256 colors.
 
-The text is meant for people and can change in any release, so don't parse it. Use the exit code: 0 when `sc` did what you asked, non-zero when it didn't. `sc files process` exits 0 when it scanned everything, with or without findings, so the exit code does not tell you whether a file is safe.
+The text is meant for people and can change in any release, so don't parse it: use [`--output json`](#json-output). The exit code is 0 when `sc` did what you asked, non-zero when it didn't. `sc files process` exits 0 when it scanned everything, with or without findings, so the exit code does not tell you whether a file is safe.
 
 ## Global flags
 
@@ -814,6 +926,7 @@ The text is meant for people and can change in any release, so don't parse it. U
 |------|-------------|
 | `-v, --verbose` | Enable debug logging |
 | `-p, --profile NAME` | Use a named profile (default: `default`) |
+| `--output FORMAT` | `text` (default) or [`json`](#json-output) |
 
 ## All commands
 

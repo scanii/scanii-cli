@@ -18,9 +18,12 @@ type resultRecord struct {
 	findings      []string
 	checksum      string
 	id            string
+	sha256        string
 	contentLength uint64
-	creationDate  string
-	metadata      map[string]string
+	// sized is set when contentLength is known
+	sized        bool
+	creationDate string
+	metadata     map[string]string
 	// pending is set on a file the API accepted but has not scanned yet, so that
 	// having no findings is never read as being clean.
 	pending bool
@@ -38,6 +41,14 @@ func (r *resultRecord) recordRequest(resp *client.Response) {
 	r.requestID = resp.RequestID()
 	r.timings = resp.Timings
 	slog.Debug("processed file", "path", r.path, "status", resp.StatusCode, "request_id", r.requestID)
+}
+
+// setSize records the size of a file, when there is one to go by. Empty files
+// are never sent, so zero stands for not known.
+func (r *resultRecord) setSize(n int64) {
+	if n > 0 {
+		r.contentLength, r.sized = uint64(n), true
+	}
 }
 
 // errNoID is a response that claims success without the id of the file, which
@@ -70,8 +81,9 @@ func (r *resultRecord) fill(pr *client.ProcessingResponse) {
 	if pr.Findings != nil {
 		r.findings = *pr.Findings
 	}
-	if pr.ContentLength != nil {
+	if pr.ContentLength != nil && *pr.ContentLength >= 0 && *pr.ContentLength < 1<<63 {
 		r.contentLength = uint64(*pr.ContentLength)
+		r.sized = true
 	}
 	if pr.CreationDate != nil {
 		r.creationDate = *pr.CreationDate
@@ -111,7 +123,13 @@ func apiError(status int, header http.Header, apiErr *client.ErrorResponse) erro
 	case apiErr != nil && apiErr.Error != nil && *apiErr.Error != "":
 		reason = *apiErr.Error
 	}
-	return &apiFailure{reason: reason, requestID: header.Get(client.RequestIDHeader)}
+	requestID := header.Get(client.RequestIDHeader)
+	return &client.AnswerError{
+		Err:       &apiFailure{reason: reason, requestID: requestID},
+		Status:    status,
+		RequestID: requestID,
+		Reason:    reason,
+	}
 }
 
 // extractMetadata parses the metadata string and returns a map of key/value pairs.

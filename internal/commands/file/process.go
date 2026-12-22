@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/uvasoftware/scanii-cli/internal/cli"
+	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
@@ -74,7 +75,7 @@ A folder is scanned with everything in it, and only the files with findings or f
 	cmd.PersistentFlags().BoolVarP(&ignoreHidden, "ignore-hidden", "i", false, "Ignore hidden files")
 	archiveFlags.register(cmd)
 
-	return cmd
+	return cli.WithJSON(cmd)
 }
 
 func asyncCommand(ctx context.Context, profile, metadata *string, perf *bool) *cobra.Command {
@@ -113,7 +114,7 @@ func asyncCommand(ctx context.Context, profile, metadata *string, perf *bool) *c
 	cmd.PersistentFlags().BoolVarP(&ignoreHidden, "ignore-hidden", "i", false, "Ignore hidden files")
 	archiveFlags.register(cmd)
 
-	return cmd
+	return cli.WithJSON(cmd)
 }
 
 // archiveFlags holds the flags that scan inside encrypted ZIPs.
@@ -172,6 +173,8 @@ type scanOptions struct {
 	callback     string
 	archive      archiveOptions
 	perf         bool
+	// everyFile asks for a record of every file, when counts are not enough
+	everyFile bool
 }
 
 // scanReport is what came of it. It knows nothing about how it is shown.
@@ -188,14 +191,24 @@ type scanReport struct {
 	failed       []resultRecord
 	// sent files are not scanned yet
 	sent []resultRecord
-	// clean is only filled for a single path, cleanCount always
+	// everyFile keeps a full record of every file, instead of only counting the
+	// ones that a person would not look at
+	everyFile bool
+	// clean is only filled for a single path or with everyFile, cleanCount always
 	clean      []resultRecord
 	cleanCount uint64
 
+	// notScanned is only complete with everyFile: the empty files, and the ones
+	// left when the credits ran out. An archive that was not read to its end is
+	// in it as a whole.
+	notScanned []resultRecord
+
 	emptyFiles uint64
 	// outOfCredits is set when the API stopped accepting files because the
-	// account has no credits left, and notSent is how many that left out
+	// account has no credits left, creditsErr is its answer, and notSent is how
+	// many files that left out
 	outOfCredits bool
+	creditsErr   error
 	notSent      uint64
 	// archives is set when archives are opened: how many files are in the ones
 	// that were not reached is not known
@@ -218,12 +231,16 @@ func (r *scanReport) files() uint64 {
 func (r *scanReport) err() error {
 	switch {
 	case r.walkErr != nil:
-		return terminal.NewMessage("stopped reading ", r.path, ", so some files were never sent: ", r.walkErr)
+		return r.walkFailure()
 	case len(r.failed) > 0, r.outOfCredits:
 		return terminal.ErrShown
 	default:
 		return nil
 	}
+}
+
+func (r *scanReport) walkFailure() error {
+	return terminal.NewMessage("stopped reading ", r.path, ", so some files were never sent: ", r.walkErr)
 }
 
 func process(ctx context.Context, opts scanOptions) error {
@@ -233,9 +250,13 @@ func process(ctx context.Context, opts scanOptions) error {
 	}
 	terminal.AccountHeader(p.Endpoint, p.APIKey())
 
+	opts.everyFile = terminal.IsJSON()
 	report, err := scan(ctx, p, opts)
 	if err != nil {
 		return err
+	}
+	if terminal.IsJSON() {
+		return writeScan(p, report, opts.perf)
 	}
 	printScan(report, opts.perf)
 	return report.err()
@@ -244,7 +265,7 @@ func process(ctx context.Context, opts scanOptions) error {
 // scan sends the files at a path to the API and collects the results.
 func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanReport, error) {
 	path := opts.path
-	report := &scanReport{path: path, profileName: opts.profileName, async: opts.async, archives: opts.archive.enabled(), timings: &perfReport{}}
+	report := &scanReport{path: path, profileName: opts.profileName, async: opts.async, everyFile: opts.everyFile, archives: opts.archive.enabled(), timings: &perfReport{}}
 
 	// support .
 	if path == "." {
@@ -285,6 +306,10 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 			report.skipped = "empty"
 		}
 		if report.skipped != "" {
+			// an empty file has a size, zero, and a hidden one can be empty too
+			skipped := emptyRecord(opts.path)
+			skipped.contentLength = uint64(info.Size()) // #nosec G115 -- never negative
+			report.notScanned = append(report.notScanned, skipped)
 			slog.Debug("skipping file", "path", path, "reason", report.skipped)
 			return report, nil
 		}
@@ -309,11 +334,39 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	feed := newFeeder(feedCtx, opts.archive, fileChannel)
 	feed.onExtraItem = func() { tracker.addFiles(1) }
 	feed.onArchiveRead = tracker.addBytes
+	// what the goroutine that reads the files finds. The folder can have changed
+	// since it was counted, so only this walk knows which files there are.
+	var notScanned []resultRecord
+	var emptyFiles int
+	walkCtx := feedCtx
+	if opts.everyFile {
+		feed.onEmptyEntry = func(name string) { notScanned = append(notScanned, emptyRecord(name)) }
+		// without credits, the walk goes on to name the files that are left
+		walkCtx = ctx
+	}
 	go func() {
-		// closing the channel is what lets the reader below see walkErr
+		// closing the channel is what lets the reader below see walkErr,
+		// notScanned and emptyFiles
 		defer close(fileChannel)
-		_, report.walkErr = walkFiles(feedCtx, path, opts.ignoreHidden, func(filePath string, fi os.FileInfo) {
-			feed.feed(filePath, fi.Size())
+		// sent is what is left of a file when it is not
+		left := func(r resultRecord, sent bool) {
+			if !sent && opts.everyFile {
+				notScanned = append(notScanned, r)
+			}
+		}
+		emptyFiles, report.walkErr = walkFiles(walkCtx, path, opts.ignoreHidden, walkHandlers{
+			file: func(filePath string, fi os.FileInfo) {
+				r := resultRecord{path: filePath}
+				if fi.Mode().IsRegular() {
+					r.setSize(fi.Size())
+				}
+				left(r, feedCtx.Err() == nil && feed.feed(filePath, int64(r.contentLength))) // #nosec G115 -- it was an int64
+			},
+			empty: func(filePath string) { left(emptyRecord(filePath), false) },
+			// reported like any other file that can't be read
+			unreadable: func(filePath string, err error) {
+				left(resultRecord{path: filePath}, feedCtx.Err() == nil && feed.send(workItem{name: filePath, err: err}))
+			},
 		})
 	}()
 
@@ -330,6 +383,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 		callback:       opts.callback,
 		async:          opts.async,
 		metadata:       opts.metadata,
+		sha256:         opts.everyFile,
 		onBytes:        tracker.addBytes,
 	}, func(result resultRecord) {
 		if opts.perf {
@@ -348,6 +402,11 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	}
 	tracker.stop()
 	report.elapsed = time.Since(start)
+	report.notScanned = append(report.notScanned, notScanned...)
+	// without credits, the walk can have ended before it saw all of them
+	if report.folder && (!report.outOfCredits || opts.everyFile) {
+		report.emptyFiles = uint64(emptyFiles) // #nosec G115 -- a count
+	}
 	if total := tracker.files(); report.outOfCredits && total > report.files() {
 		report.notSent = total - report.files()
 	}
@@ -360,17 +419,29 @@ func (r *scanReport) add(result *resultRecord) {
 	switch {
 	case errors.Is(result.err, errOutOfCredits):
 		r.outOfCredits = true
+		// the files after the first one that was refused have no answer
+		var answer *client.AnswerError
+		if r.creditsErr == nil || errors.As(result.err, &answer) {
+			r.creditsErr = result.err
+		}
+		if r.everyFile {
+			r.notScanned = append(r.notScanned, *result)
+		}
 	case result.err != nil:
 		slog.Debug("failed to process file", "file", result.path, "error", result.err)
 		r.failed = append(r.failed, *result)
 	case result.pending:
-		r.sent = append(r.sent, resultRecord{id: result.id, path: result.path})
+		if r.everyFile {
+			r.sent = append(r.sent, *result)
+		} else {
+			r.sent = append(r.sent, resultRecord{id: result.id, path: result.path})
+		}
 	case len(result.findings) > 0:
 		r.withFindings = append(r.withFindings, *result)
 	default:
 		r.cleanCount++
 		// the clean files of a directory are only counted, there can be millions
-		if !r.folder {
+		if !r.folder || r.everyFile {
 			r.clean = append(r.clean, *result)
 		}
 	}
@@ -384,15 +455,28 @@ func (r *scanReport) sort() {
 	}
 }
 
+// emptyRecord is a file that was not sent because there is nothing in it.
+func emptyRecord(path string) resultRecord { return resultRecord{path: path, sized: true} }
+
 // fsWalker calls handler for every file under root that is worth sending for
 // analysis, and reports how many empty files it skipped along the way. Empty
 // content is rejected by the API with a 400, so uploading it only buys an error.
 func fsWalker(root string, ignoreHidden bool, handler func(path string, info os.FileInfo)) (emptyFiles int, err error) {
-	return walkFiles(context.Background(), root, ignoreHidden, handler)
+	return walkFiles(context.Background(), root, ignoreHidden, walkHandlers{file: handler})
+}
+
+// walkHandlers is what a walk calls for the files it comes across. All but file
+// can be nil.
+type walkHandlers struct {
+	file  func(path string, info os.FileInfo)
+	empty func(path string)
+	// unreadable gets the files that are in a folder but can't be looked at, for
+	// example because they were deleted just then
+	unreadable func(path string, err error)
 }
 
 // walkFiles is fsWalker for a walk that ends early when ctx is done.
-func walkFiles(ctx context.Context, root string, ignoreHidden bool, handler func(path string, info os.FileInfo)) (emptyFiles int, err error) {
+func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkHandlers) (emptyFiles int, err error) {
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return filepath.SkipAll
@@ -411,20 +495,27 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handler func
 			return nil
 		}
 
-		info, err := d.Info()
+		// d.Info can be as old as the list of the folder, on Windows it always is
+		info, err := os.Lstat(path)
 		if err != nil {
 			// a file we cannot stat is one we cannot size or open; the walk
 			// carries on rather than failing the whole run over it
-			slog.Debug("ignoring unreadable file", "path", path, "error", err)
+			slog.Debug("can't look at file", "path", path, "error", err)
+			if handle.unreadable != nil {
+				handle.unreadable(path, err)
+			}
 			return nil
 		}
 		if info.Size() == 0 {
 			slog.Debug("ignoring empty file", "path", path)
 			emptyFiles++
+			if handle.empty != nil {
+				handle.empty(path)
+			}
 			return nil
 		}
 
-		handler(path, info)
+		handle.file(path, info)
 		return nil
 	})
 	return emptyFiles, err
