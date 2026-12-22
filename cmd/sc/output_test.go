@@ -463,12 +463,16 @@ func TestPerfOutput(t *testing.T) {
 	r := c.run(t, "files", "process", "--perf", "uploads/invoice.txt")
 	r.mustSucceed(t)
 	_, out, _ := strings.Cut(perf(r.stdout), "9434d\n")
+	overhead := "  Client overhead      TIME\n"
+	if runtime.GOOS == "windows" && !strings.Contains(out, overhead) {
+		// its clock can measure none, and then there is no line
+		overhead = ""
+	}
 	same(t, out, `
 
 Performance
   Request ID           REQUEST_ID
-`+phases+`  Client overhead      TIME
-  Connection           new
+`+phases+overhead+`  Connection           new
 
 1 file scanned in TIME
 `)
