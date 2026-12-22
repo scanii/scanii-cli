@@ -252,6 +252,52 @@ func TestProfileListHidesTheSecret(t *testing.T) {
 	}
 }
 
+func TestProfileList(t *testing.T) {
+	c := newCLI(t)
+	const long = "7c1e0a5b9f3d4e62a8b7c6d5e4f3d264"
+	list := func() string {
+		r := c.run(t, "profile", "list")
+		r.mustSucceed(t)
+		return r.stdout
+	}
+
+	c.createProfile(t, "local-2", "localhost:8081", "key:secret")
+	c.createProfile(t, "local", "localhost:4000", "key:secret")
+	// nothing to explain without a default profile or a shortened key
+	same(t, list(), `
+
+Profiles
+  Name      Region           API key
+  ──────────────────────────────────
+  local     localhost:4000   key
+  local-2   localhost:8081   key
+`)
+
+	c.createProfile(t, "", "api-us1.scanii.com", long+":secret")
+	c.createProfile(t, "ca1", "api-ca1.scanii.com", long+":secret")
+	c.createProfile(t, "proxy", "scanii.example.com", "sck_ExampleExamplex9Tz:secret")
+	same(t, list(), `
+
+Profiles
+  Name      Region                         API key
+  ──────────────────────────────────────────────────────
+  default   us1, Virginia, United States   7c1e…d264
+  ca1       ca1, Montreal, Canada          7c1e…d264
+  local     localhost:4000                 key
+  local-2   localhost:8081                 key
+  proxy     scanii.example.com             sck_Exam…x9Tz
+
+default is used unless you add -p NAME, as in sc -p ca1 ping.
+To see a full key, run sc profile list NAME.
+`)
+	r := c.run(t, "profile", "list", "default")
+	r.mustSucceed(t)
+	contains(t, r.stdout, long, "api-us1.scanii.com")
+	r = c.run(t, "profile", "list", "--json")
+	r.mustSucceed(t)
+	contains(t, r.stdout, long, "api-us1.scanii.com", "sck_ExampleExamplex9Tz")
+}
+
 const malwareContent = "38DCC0C9-7FB6-4D0D-9C37-288A380C6BB9"
 
 func TestAsyncOnlySaysSubmitted(t *testing.T) {

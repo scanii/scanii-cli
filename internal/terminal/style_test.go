@@ -200,6 +200,17 @@ func TestTableLayout(t *testing.T) {
 	}
 }
 
+func TestRuledTable(t *testing.T) {
+	show := func() { RuledTable("  ", []string{"Name", "Key"}, [][]string{{"default", "a"}, {"b", "long"}}) }
+	if got, want := captureOut(show), "  Name      Key\n  ──────────────\n  default   a\n  b         long\n"; got != want {
+		t.Errorf("piped: got %q, want %q", got, want)
+	}
+	want := "  \x1b[2mName      Key\x1b[0m\n  \x1b[2m──────────────\x1b[0m\n  \x1b[1mdefault\x1b[0m   a\n  \x1b[1mb\x1b[0m         long\n"
+	if got := onTerminal(t, show); got != want {
+		t.Errorf("terminal: got %q, want %q", got, want)
+	}
+}
+
 func TestPlural(t *testing.T) {
 	for n, want := range map[uint64]string{0: "0 files", 1: "1 file", 2: "2 files", 1500: "1,500 files"} {
 		if got := Plural(n, "file"); got != want {

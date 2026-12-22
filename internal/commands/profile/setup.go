@@ -51,6 +51,17 @@ func (c *Profile) regionName() string {
 	return ""
 }
 
+// regionAndPlace is the profile's region as the list in setup shows it, or its
+// endpoint when that is not one of Scanii's.
+func (c *Profile) regionAndPlace() string {
+	for _, r := range regions {
+		if r.endpoint == c.Endpoint && r.name != localRegion {
+			return r.name + ", " + r.place
+		}
+	}
+	return terminal.Clean(c.Endpoint)
+}
+
 // PlaceJSON is where a command sent its requests. The region is null when the
 // endpoint is not one of Scanii's.
 type PlaceJSON struct {

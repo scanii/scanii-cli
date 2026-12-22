@@ -14,6 +14,7 @@
 - `sc files process` and `sc files async` stop when the account runs out of credits, instead of uploading the rest of the folder for the API to refuse. They wait for the files on their way, then say how many were scanned and how many were not, except with `--archive-password`, where the rest is not counted (#119).
 - `sc files retrieve` with an ID that has no result yet says how to wait for it (#119).
 - Help is grouped by task. Errors say what to do next, start with `Error:` and no longer print the list of flags (#119).
+- `sc profile list` puts the default profile first, shows regions by name and shortens long keys. `sc profile list NAME` has the endpoint and the full key (#119).
 - New output for every other command. `sc server` keeps its name, and is described as an emulator (#119).
 - Scanii's colors for labels and progress bars, and the terminal's own color for all other text. There is no color when the output is piped or `NO_COLOR` is set, and terminals without 24-bit color get the closest of the 256 colors (#119).
 - Progress is no longer printed when the output is piped (#119).

@@ -222,6 +222,16 @@ func ClearLine() {
 // Table prints an auto-aligned table with dim headers, each line starting with
 // indent.
 func Table(indent string, headers []string, rows [][]string) {
+	printTable(indent, headers, rows, 2, false)
+}
+
+// RuledTable is Table with more room between the columns, a line under the
+// headers and the first column in bold, for rows to be found by their name.
+func RuledTable(indent string, headers []string, rows [][]string) {
+	printTable(indent, headers, rows, 3, true)
+}
+
+func printTable(indent string, headers []string, rows [][]string, gap int, ruled bool) {
 	widths := make([]int, len(headers))
 	for _, row := range append([][]string{headers}, rows...) {
 		for c := range min(len(row), len(widths)) {
@@ -229,22 +239,35 @@ func Table(indent string, headers []string, rows [][]string) {
 		}
 	}
 
-	line := func(row []string) string {
+	line := func(row []string, first func(string) string) string {
 		var sb strings.Builder
 		for c := range widths {
 			cell := ""
 			if c < len(row) {
 				cell = row[c]
 			}
-			sb.WriteString(cell)
-			sb.WriteString(strings.Repeat(" ", widths[c]-utf8.RuneCountInString(cell)+2))
+			padding := strings.Repeat(" ", widths[c]-utf8.RuneCountInString(cell)+gap)
+			if c == 0 {
+				cell = first(cell)
+			}
+			sb.WriteString(cell + padding)
 		}
 		return strings.TrimRight(sb.String(), " ")
 	}
+	plain := func(s string) string { return s }
 
-	_, _ = fmt.Fprintf(stdout, "%s%s\n", indent, Faint(line(headers)))
+	_, _ = fmt.Fprintf(stdout, "%s%s\n", indent, Faint(line(headers, plain)))
+	first := plain
+	if ruled {
+		first = Strong
+		total := gap * (len(widths) - 1)
+		for _, w := range widths {
+			total += w
+		}
+		_, _ = fmt.Fprintf(stdout, "%s%s\n", indent, Faint(strings.Repeat("─", total)))
+	}
 	for _, row := range rows {
-		_, _ = fmt.Fprintf(stdout, "%s%s\n", indent, line(row))
+		_, _ = fmt.Fprintf(stdout, "%s%s\n", indent, line(row, first))
 	}
 }
 
