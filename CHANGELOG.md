@@ -2,18 +2,14 @@
 
 ## [Unreleased]
 
-These commands used to exit 0 and now exit non-zero, so check any script that relies on them:
-
-- `sc ping`, when the API doesn't answer with a 200, for example because it refuses the key.
-- A mistyped subcommand, such as `sc files proces`.
-- `sc files process`, when the API answers without a complete scan result.
-- `sc files retrieve` and `sc files fetch --wait`, when the file could not be scanned.
-- `sc auth-token delete`, when the API doesn't delete the token.
-
 ### Changed
 
-- `sc profile list <name>` shows the API key and no longer the secret. To read the secret back, use the profile file in `~/.config/scanii-cli/` (#117).
-- `sc` uses plain HTTP only when the endpoint is exactly `localhost`, `127.0.0.1` or `[::1]`, with any port, and HTTPS for everything else. Before, any host whose name started with `localhost` was sent credentials unencrypted, and `127.0.0.1` and `[::1]` did not work without TLS (#117).
+- These commands used to exit 0 and now exit non-zero, so check any script that relies on them (#118):
+  - `sc ping`, when the API doesn't answer with a 200, for example because it refuses the key.
+  - A mistyped subcommand, such as `sc files proces`.
+  - `sc files process`, when the API answers without a complete scan result.
+  - `sc files retrieve` and `sc files fetch --wait`, when the file could not be scanned.
+  - `sc auth-token delete`, when the API doesn't delete the token.
 
 ### Fixed
 
@@ -29,9 +25,14 @@ These commands used to exit 0 and now exit non-zero, so check any script that re
 - A mistyped subcommand prints an error with the closest command and exits non-zero, instead of printing the help page and exiting 0 (#118).
 - `sc auth-token delete` prints an error and exits non-zero when the API refuses, for example because the ID is wrong. Before, it said that the token was deleted while it could still be in use (#118).
 - `sc auth-token create` and `sc auth-token retrieve` report a response without a token as an error instead of crashing (#118).
-- An ID is escaped before it goes into a request, and a request that changes something is never repeated somewhere else because of a redirect. An ID such as `../../files/ID` could make `sc auth-token delete` delete a scan result and say that a token was deleted (#118).
 - `sc files delete` with an unknown ID prints only the error. The log line above it needs `-v` (#118).
 - Informational lines use the terminal's own text color instead of white, which can't be read on a light background (#118).
+
+### Security
+
+- `sc profile list <name>` shows the API key and no longer the secret. To read the secret back, use the profile file in `~/.config/scanii-cli/` (#117).
+- `sc` uses plain HTTP only when the endpoint is exactly `localhost`, `127.0.0.1` or `[::1]`, with any port, and HTTPS for everything else. Before, any host whose name started with `localhost` was sent credentials unencrypted, and `127.0.0.1` and `[::1]` did not work without TLS (#117).
+- An ID is escaped before it goes into a request, and a request that changes something is never repeated somewhere else because of a redirect. An ID such as `../../files/ID` could make `sc auth-token delete` delete a scan result and say that a token was deleted (#118).
 
 ## [1.14.0] — 2026-12-18
 
