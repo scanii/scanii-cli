@@ -686,15 +686,15 @@ func TestNothingAnswers(t *testing.T) {
 }
 
 func TestControlCharactersInLogsAndHints(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file can't have such a name there, and a profile is a file")
+	}
 	c, endpoint := samples(t)
 	const name = "a\x1b[2Jb"
 	r := c.run(t, "profile", "create", name, "--endpoint", endpoint, "--credentials", "key:secret")
 	r.mustSucceed(t)
 	lacks(t, r.stdout+r.stderr, "\x1b")
 	contains(t, r.stdout, "sc -p a?[2Jb ping")
-	if runtime.GOOS == "windows" {
-		return // no such file names there
-	}
 	writeFile(t, filepath.Join(c.home, "evil", name+".txt"), "good")
 	// the emulator refuses the name, which is as good a reason as any to print it
 	r = c.run(t, "-v", "files", "process", "evil")
