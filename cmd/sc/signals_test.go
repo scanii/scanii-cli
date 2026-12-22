@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -24,7 +25,10 @@ func TestStoppedScanFails(t *testing.T) {
 		"files fetch https://example.com/a.pdf",
 		"files retrieve --wait 60 abc",
 	} {
-		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		for sig, want := range map[syscall.Signal]int{syscall.SIGTERM: 1, syscall.SIGINT: 1, syscall.SIGQUIT: 1, syscall.SIGHUP: 129} {
+			if signal.Ignored(sig) {
+				continue // sc inherits that, under nohup for one
+			}
 			t.Run(args+" "+sig.String(), func(t *testing.T) {
 				t.Parallel()
 				// the API takes the request and never answers
@@ -55,8 +59,8 @@ func TestStoppedScanFails(t *testing.T) {
 					t.Fatal(err)
 				}
 				_ = cmd.Wait()
-				if code := cmd.ProcessState.ExitCode(); code != 1 {
-					t.Errorf("%s: want exit code 1:\n%s", cmd.ProcessState, out.String())
+				if code := cmd.ProcessState.ExitCode(); code != want {
+					t.Errorf("%s: want exit code %d:\n%s", cmd.ProcessState, want, out.String())
 				}
 				// the agent leaves a file behind when it is not closed
 				if _, err := os.Stat(filepath.Join(c.home, "gops", strconv.Itoa(cmd.Process.Pid))); !os.IsNotExist(err) {

@@ -415,19 +415,20 @@ func TestServicePoolsAConnectionPerConcurrentRequest(t *testing.T) {
 		return results
 	}
 
-	// the first batch has nothing to reuse and leaves its connections idle
-	run(t)
-
-	reused := 0
-	for _, r := range run(t) {
+	// The first batch leaves its connections idle for the second one. A request
+	// that ends early already lends its connection to another in the same batch,
+	// so what counts is how many were opened in all: never more than were in use
+	// at once, unless some were closed in between.
+	opened := 0
+	for _, r := range append(run(t), run(t)...) {
 		if r.err != nil {
 			t.Fatalf("expected no error, got %s", r.err)
 		}
-		if r.timings.Reused {
-			reused++
+		if !r.timings.Reused {
+			opened++
 		}
 	}
-	if reused != concurrency {
-		t.Fatalf("expected all %d requests to reuse a pooled connection, got %d", concurrency, reused)
+	if opened > concurrency {
+		t.Fatalf("expected at most %d connections for two batches of %d requests, got %d", concurrency, concurrency, opened)
 	}
 }

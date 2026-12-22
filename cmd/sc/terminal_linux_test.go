@@ -273,6 +273,8 @@ func TestSetupRestoresTheTerminal(t *testing.T) {
 	} {
 		if s := c.session(t, nil, prompts, "profile", "create"); s.before != s.after {
 			t.Errorf("after %q the terminal is left as %+v, was %+v", prompts, s.after, s.before)
+		} else if want := map[string]int{"SIGHUP": 129}[prompts[len(prompts)-1][1]]; s.code != max(want, 1) {
+			t.Errorf("after %q the exit code is %d", prompts, s.code)
 		}
 	}
 }
