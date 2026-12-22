@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -118,8 +119,7 @@ func listCommand() *cobra.Command {
 				return err
 			}
 
-			var rows [][]string
-			list := listJSON{Profiles: []profileJSON{}}
+			var saved []named
 			var unreadable []string
 			for _, entry := range entries {
 				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
@@ -131,20 +131,23 @@ func listCommand() *cobra.Command {
 					unreadable = append(unreadable, terminal.Clean(fmt.Sprintf("can't read the %s profile: %s", name, err)))
 					continue
 				}
-				list.Profiles = append(list.Profiles, newProfileJSON(name, config))
-				rows = append(rows, []string{terminal.Clean(name), terminal.Clean(config.Endpoint), terminal.Clean(config.APIKey())})
+				saved = append(saved, named{name, config})
 			}
+			slices.SortFunc(saved, compareNames)
 
 			if terminal.IsJSON() {
 				for _, u := range unreadable {
 					terminal.Warn(u)
 				}
+				list := listJSON{Profiles: []profileJSON{}}
+				for _, p := range saved {
+					list.Profiles = append(list.Profiles, newProfileJSON(p.name, p.Profile))
+				}
 				return terminal.WriteJSON(list)
 			}
 			terminal.Print()
-			if len(rows) > 0 {
-				terminal.Print(terminal.Strong("Profiles"))
-				terminal.Table("  ", []string{"Name", "Endpoint", "API key"}, rows)
+			if len(saved) > 0 {
+				printList(saved)
 			} else if len(unreadable) == 0 {
 				terminal.Print("There are no profiles yet. To add your API key, run ", terminal.Strong(CreateHint(DefaultProfileName)), ".")
 			}

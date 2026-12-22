@@ -111,12 +111,17 @@ sc profile list
 
 ```
 Profiles
-  Name     Endpoint            API key
-  default  api-us1.scanii.com  mykey
-  staging  localhost:4000      key
+  Name      Region                         API key
+  ──────────────────────────────────────────────────────
+  default   us1, Virginia, United States   7c1e…d264
+  proxy     scanii.example.com             sck_Exam…x9Tz
+  staging   localhost:4000                 key
+
+default is used unless you add -p NAME, as in sc -p proxy ping.
+To see a full key, run sc profile list NAME.
 ```
 
-`sc profile list NAME` shows one profile. It shows the API key but never the secret, which is only in the profile file.
+`sc profile list NAME` shows one profile with its endpoint. It shows the API key but never the secret, which is only in the profile file.
 
 `sc` always uses HTTPS, except when the endpoint is this computer: `localhost`, `127.0.0.1` or `[::1]`, with any port.
 

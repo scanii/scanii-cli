@@ -142,8 +142,9 @@ FINDINGS  http://ENDPOINT/static/samples/malware
 		{[]string{"profile", "list"}, `
 
 Profiles
-  Name     Endpoint         API key
-  default  ENDPOINT  key
+  Name      Region            API key
+  ───────────────────────────────────
+  default   ENDPOINT   key
 `},
 		{[]string{"profile", "list", "default"}, `
 
