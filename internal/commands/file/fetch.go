@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
@@ -23,15 +24,15 @@ func fetchCommand(ctx context.Context, profileName, metadata *string, perf *bool
 
 	cmd := &cobra.Command{
 		Use:        "fetch [flags] [url]",
-		Short:      "Submit a URL for asynchronous processing",
-		Args:       cobra.ExactArgs(1),
+		Short:      "Scan a file from a link",
+		Args:       cli.OneArg("link", "https://example.com/invoice.pdf"),
 		ArgAliases: []string{"file/directory"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			config, err := profile.Load(*profileName)
 			if err != nil {
 				return err
 			}
-			terminal.Info(fmt.Sprintf("Using endpoint: %s and API key: %s", config.Endpoint, config.APIKey()))
+			terminal.AccountHeader(config.Endpoint, config.APIKey())
 
 			c, err := config.Client()
 			if err != nil {
@@ -48,22 +49,25 @@ func fetchCommand(ctx context.Context, profileName, metadata *string, perf *bool
 				}
 			}()
 
-			result, err := callFilesFetch(ctx, c, args[0], callback, *metadata, timings)
+			sent, err := callFilesFetch(ctx, c, args[0], callback, *metadata, *profileName, timings)
 			if err != nil {
 				return err
 			}
-
-			fmt.Println()
-			terminal.Info("Retrieve the result with: " + retrieveHint(*profileName, result.id))
-
-			if wait > 0 {
-				retrieved, err := callFileRetrieve(ctx, c, result.id, wait, timings)
-				if err != nil {
-					return err
-				}
-				return retrieved.err
+			if wait <= 0 {
+				terminal.Print()
+				printSentOne(sent, *profileName)
+				return nil
 			}
-			return nil
+
+			result, err := callFileRetrieve(ctx, c, sent.id, wait, *profileName, timings)
+			if err != nil {
+				// the scan goes on without us, and this is the only place that has its ID
+				terminal.Print()
+				printSentOne(sent, *profileName)
+				return err
+			}
+			result.path = sent.path
+			return printStored(result, *profileName)
 		},
 	}
 
@@ -74,8 +78,7 @@ func fetchCommand(ctx context.Context, profileName, metadata *string, perf *bool
 }
 
 // callFilesFetch processes a remote url.
-func callFilesFetch(ctx context.Context, c *client.Client, location, callback, metadata string, timings *perfReport) (*resultRecord, error) {
-	startTime := time.Now()
+func callFilesFetch(ctx context.Context, c *client.Client, location, callback, metadata, profileName string, timings *perfReport) (*resultRecord, error) {
 	slog.Debug("processing location", "url", location)
 
 	// verifying url
@@ -99,32 +102,17 @@ func callFilesFetch(ctx context.Context, c *client.Client, location, callback, m
 	slog.Debug("form", "form", form.Encode())
 	result, err := c.ProcessFileFetch(ctx, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, err
+		return nil, profile.Unreachable(err)
 	}
 	timings.addResponse(&result.Response)
 
 	if result.StatusCode != http.StatusAccepted {
-		if result.Error != nil && result.Error.Error != nil {
-			return nil, fmt.Errorf("error: %s", *result.Error.Error)
-		}
-		return nil, fmt.Errorf("error: unexpected status code %d", result.StatusCode)
+		return nil, statusError(&result.Response, result.Error, profileName)
 	}
-
 	if result.Pending == nil || result.Pending.ID == nil || *result.Pending.ID == "" {
 		return nil, errNoID
 	}
-	id := *result.Pending.ID
-	terminal.Success(fmt.Sprintf("Request accepted with id %s in %s", id, terminal.FormatDuration(time.Since(startTime))))
-	terminal.KeyValue("id:", id)
-	if callback != "" {
-		terminal.KeyValue("callback:", callback)
-	}
-	terminal.KeyValue("location:", result.Header.Get("Location"))
-
-	return &resultRecord{
-		id:       id,
-		location: result.Header.Get("Location"),
-	}, nil
+	return &resultRecord{id: *result.Pending.ID, path: location, pending: true}, nil
 }
 
 func runLocationProcess(ctx context.Context, c *client.Client, location, callback, metadata string) (*resultRecord, error) {
@@ -178,7 +166,5 @@ func runLocationProcess(ctx context.Context, c *client.Client, location, callbac
 
 	r := resultRecord{}
 	r.fill(result.Result)
-
-	printFileResult(&r)
 	return &r, nil
 }

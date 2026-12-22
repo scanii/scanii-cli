@@ -9,7 +9,6 @@ import (
 
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
-	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
 type resultRecord struct {
@@ -19,7 +18,6 @@ type resultRecord struct {
 	findings      []string
 	checksum      string
 	id            string
-	location      string
 	contentLength uint64
 	creationDate  string
 	metadata      map[string]string
@@ -44,7 +42,7 @@ func (r *resultRecord) recordRequest(resp *client.Response) {
 
 // errNoID is a response that claims success without the id of the file, which
 // leaves no way to ask for its result.
-var errNoID = errors.New("the API did not return an id for this file")
+var errNoID = errors.New("the API did not return an ID for this file")
 
 // fill copies what the API returned for a file into the record. A result only
 // counts as scanned with both a checksum and a list of findings, an empty one
@@ -84,19 +82,32 @@ func (r *resultRecord) fill(pr *client.ProcessingResponse) {
 	r.pending = r.checksum == "" || pr.Findings == nil
 }
 
+// apiFailure is the API refusing a request about a file.
+type apiFailure struct {
+	reason    string
+	requestID string
+}
+
+func (f *apiFailure) Error() string {
+	if f.requestID == "" {
+		return f.reason
+	}
+	return fmt.Sprintf("%s (request ID %s)", f.reason, f.requestID)
+}
+
 // apiError builds an error from a non-success API response, preferring the
-// message the API returned over the bare status code — "status 413: File is too
-// large" tells the caller what to do about it, "status code 413" does not. The
-// path is left out on purpose: every caller already knows which file it sent.
+// message the API returned over the bare status code: "File is too large" tells
+// the caller what to do about it, "status 413" does not. The path is left out on
+// purpose: every caller already knows which file it sent.
 func apiError(status int, header http.Header, apiErr *client.ErrorResponse) error {
-	msg := fmt.Sprintf("status %d", status)
-	if apiErr != nil && apiErr.Error != nil && *apiErr.Error != "" {
-		msg = fmt.Sprintf("%s: %s", msg, *apiErr.Error)
+	reason := fmt.Sprintf("Scanii answered with an error, status %d", status)
+	switch {
+	case status == http.StatusUnauthorized:
+		reason = "Scanii didn't accept this API key"
+	case apiErr != nil && apiErr.Error != nil && *apiErr.Error != "":
+		reason = *apiErr.Error
 	}
-	if id := header.Get(client.RequestIDHeader); id != "" {
-		msg = fmt.Sprintf("%s (request id %s)", msg, id)
-	}
-	return errors.New(msg)
+	return &apiFailure{reason: reason, requestID: header.Get(client.RequestIDHeader)}
 }
 
 // extractMetadata parses the metadata string and returns a map of key/value pairs.
@@ -121,59 +132,14 @@ func extractMetadata(metadata string) map[string]string {
 // retrieveHint is the command that gets the result of a scan started with the
 // named profile: the result is only there for the account that asked for it.
 func retrieveHint(profileName, id string) string {
-	if profileName == profile.DefaultProfileName {
-		return "sc files retrieve " + id
-	}
-	return fmt.Sprintf("sc -p %s files retrieve %s", profileName, id)
+	return profile.CommandFor(profileName, "files retrieve "+id)
 }
 
-func printFileResult(result *resultRecord) {
-	if result.path != "" {
-		terminal.Title(fmt.Sprintf("%s:", result.path))
+// statusError explains an answer with an unexpected status, and says how to fix
+// a refused key.
+func statusError(resp *client.Response, apiErr *client.ErrorResponse, profileName string) error {
+	if resp.StatusCode == http.StatusUnauthorized {
+		return profile.CheckStatus(resp, http.StatusOK, profileName)
 	}
-
-	if result.err != nil {
-		terminal.KeyValue("error:", result.err.Error())
-		return
-	}
-
-	terminal.KeyValue("id:", result.id)
-
-	if result.checksum != "" {
-		terminal.KeyValue("checksum/sha1:", result.checksum)
-	}
-
-	if result.location != "" {
-		terminal.KeyValue("location:", result.location)
-	}
-
-	if result.contentType != "" {
-		terminal.KeyValue("content type:", result.contentType)
-	}
-
-	if result.contentLength != 0 {
-		terminal.KeyValueW("content length:", terminal.FormatBytes(result.contentLength), 16)
-	}
-
-	if result.creationDate != "" {
-		terminal.KeyValueW("creation date:", terminal.FormatTime(result.creationDate), 16)
-	}
-
-	switch {
-	case result.pending:
-		terminal.KeyValue("status:", "waiting for the scan to finish")
-	case len(result.findings) > 0:
-		terminal.KeyValue("findings:", strings.Join(result.findings, ","))
-	default:
-		terminal.KeyValue("findings:", "none")
-	}
-
-	if len(result.metadata) > 0 {
-		fmt.Println("  metadata:")
-		for k, v := range result.metadata {
-			fmt.Printf("    %s → %s\n", k, v)
-		}
-	} else {
-		terminal.KeyValue("metadata:", "none")
-	}
+	return apiError(resp.StatusCode, resp.Header, apiErr)
 }

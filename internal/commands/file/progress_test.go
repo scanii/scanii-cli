@@ -54,23 +54,27 @@ func quietLogger(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelInfo})))
 }
 
-func TestProgressTrackerLabels(t *testing.T) {
+func TestProgressTrackerStatus(t *testing.T) {
 	tests := []struct {
-		name        string
-		isDirectory bool
-		filesDone   uint64
-		want        string
+		name                   string
+		isDirectory            bool
+		done, findings, failed uint64
+		status, strong         string
 	}{
-		{name: "single file", isDirectory: false, want: "Uploading sample.txt"},
-		{name: "directory start", isDirectory: true, filesDone: 0, want: "Files 0/1,500"},
-		{name: "directory partial", isDirectory: true, filesDone: 750, want: "Files 750/1,500"},
+		{name: "single file"},
+		{name: "start", isDirectory: true, status: "0 of 1,500 files"},
+		{name: "nothing found yet", isDirectory: true, done: 750, status: "750 of 1,500 files"},
+		{name: "findings", isDirectory: true, done: 7, findings: 1, status: "7 of 1,500 files", strong: "1 with findings"},
+		{name: "failures", isDirectory: true, done: 7, failed: 2, status: "7 of 1,500 files", strong: "2 failed"},
+		{name: "both", isDirectory: true, done: 7, findings: 1, failed: 2, status: "7 of 1,500 files", strong: "1 with findings, 2 failed"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tracker := newProgressTracker(context.Background(), tc.isDirectory, 1500, 1000, "sample.txt")
-			if got := tracker.label(tc.filesDone); got != tc.want {
-				t.Fatalf("expected %q, got %q", tc.want, got)
+			tracker := newProgressTracker(context.Background(), tc.isDirectory, false, 1500, 1000, "sample.txt")
+			status, strong := tracker.status(tc.done, tc.findings, tc.failed)
+			if status != tc.status || strong != tc.strong {
+				t.Fatalf("got %q and %q, want %q and %q", status, strong, tc.status, tc.strong)
 			}
 		})
 	}
@@ -94,14 +98,14 @@ func TestProgressTrackerInertWhenNothingToShow(t *testing.T) {
 				slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug})))
 			}
 
-			tracker := newProgressTracker(context.Background(), false, 1, tc.bytesTotal, "sample.txt")
+			tracker := newProgressTracker(context.Background(), false, false, 1, tc.bytesTotal, "sample.txt")
 			if tracker.bar != nil {
 				t.Fatal("expected no progress bar")
 			}
 
 			// the tracker is still driven by the upload, so it must stay safe to call
 			tracker.addBytes(100)
-			tracker.fileDone(1)
+			tracker.fileDone(1, 0, 0)
 			tracker.stop()
 		})
 	}
@@ -109,7 +113,7 @@ func TestProgressTrackerInertWhenNothingToShow(t *testing.T) {
 
 func TestProgressTrackerStopIsIdempotent(t *testing.T) {
 	quietLogger(t)
-	tracker := newProgressTracker(context.Background(), false, 1, 1000, "sample.txt")
+	tracker := newProgressTracker(context.Background(), false, false, 1, 1000, "sample.txt")
 	tracker.stop()
 	tracker.stop()
 
@@ -122,7 +126,7 @@ func TestProgressTrackerStopIsIdempotent(t *testing.T) {
 
 func TestProgressTrackerSwapsToSpinnerWhenUploadCompletes(t *testing.T) {
 	quietLogger(t)
-	tracker := newProgressTracker(context.Background(), false, 1, 1000, "sample.txt")
+	tracker := newProgressTracker(context.Background(), false, false, 1, 1000, "sample.txt")
 
 	tracker.addBytes(600)
 	if tracker.spinner != nil {
@@ -140,7 +144,7 @@ func TestProgressTrackerSwapsToSpinnerWhenUploadCompletes(t *testing.T) {
 func TestProgressTrackerDirectoryKeepsBarForServerWait(t *testing.T) {
 	quietLogger(t)
 	// with many files in flight the file counter keeps moving, so the bar stays
-	tracker := newProgressTracker(context.Background(), true, 2, 1000, "dir")
+	tracker := newProgressTracker(context.Background(), true, false, 2, 1000, "dir")
 
 	tracker.addBytes(1000)
 	if tracker.spinner != nil {

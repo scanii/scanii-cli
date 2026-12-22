@@ -207,7 +207,7 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 						return nil
 					}
 					slog.Debug("could not process file", "path", path, "error", err.Error())
-					r.err = err
+					r.err = profile.Unreachable(err)
 					consumer(r)
 					return nil
 				}
@@ -226,7 +226,6 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 					r.err = errNoID
 				} else {
 					r.id = *result.Pending.ID
-					r.location = result.Header.Get("Location")
 					r.pending = true
 				}
 
@@ -240,7 +239,7 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 						return nil
 					}
 					slog.Debug("could not process file", "path", path, "error", localErr.Error())
-					r.err = localErr
+					r.err = profile.Unreachable(localErr)
 					consumer(r)
 					return nil
 				}

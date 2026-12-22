@@ -13,7 +13,7 @@ func Command(ctx context.Context, profile *string) *cobra.Command {
 
 	parent := cobra.Command{
 		Use:   "files",
-		Short: "API operations for the files resource",
+		Short: "Scan files and get their results",
 		Long:  `Files API operations. Detailed API documentation can be found here: https://uvasoftware.github.io/openapi/v22/#/Files`,
 	}
 

@@ -11,12 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/uvasoftware/scanii-cli/internal/buildinfo"
+	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
@@ -25,7 +25,7 @@ import (
 func Command() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "profile",
-		Short: "Configure local settings",
+		Short: "Save an API key and region",
 		Long:  "Manage multiple CLI profiles with different API credentials and endpoints",
 	}
 
@@ -41,64 +41,24 @@ func createCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "create [name]",
-		Short: "Create or update a profile, the default one when no name is given",
-		Args:  cobra.MaximumNArgs(1),
+		Short: "Save an API key and region, as the default profile when no name is given",
+		Args:  cli.OptionalArg("name"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := DefaultProfileName
 			if len(args) > 0 {
 				name = args[0]
 			}
 
-			config := &Profile{}
-
 			if endpoint == "" && credentials == "" {
-				terminal.Section("Configuring profile: " + name)
-
-				// prompt for credentials
-				terminal.Info("Please enter the credentials you would like to use in the format key:secret")
-				credentials = terminal.ReadLine("> ")
-				if strings.TrimSpace(credentials) == "" {
-					return fmt.Errorf("credentials cannot be empty")
-				}
-				if !strings.Contains(credentials, ":") {
-					return fmt.Errorf("credentials must be in the format key:secret")
-				}
-				config.Credentials = credentials
-
-				// prompt for endpoint
-				availableEndpoints := []string{
-					"api-us1.scanii.com",
-					"api-eu1.scanii.com",
-					"api-eu2.scanii.com",
-					"api-ap1.scanii.com",
-					"api-ap2.scanii.com",
-					"api-ca1.scanii.com",
-					"localhost:4000",
-				}
-
-				terminal.Info("Please select an endpoint from the options below:")
-				terminal.List(availableEndpoints)
-
-				selection := terminal.ReadLine("> ")
-				id, err := strconv.Atoi(strings.TrimSpace(selection))
-				if err != nil || id < 1 || id > len(availableEndpoints) {
-					return fmt.Errorf("invalid endpoint selected: %s", selection)
-				}
-				config.Endpoint = availableEndpoints[id-1]
-			} else {
-				if endpoint != "" {
-					config.Endpoint = endpoint
-				}
-				if credentials != "" {
-					config.Credentials = credentials
-				}
+				return setUp(cmd.Context(), name)
 			}
 
-			err := save(name, config)
-			if err != nil {
+			if err := save(name, &Profile{Endpoint: endpoint, Credentials: credentials}); err != nil {
 				return err
 			}
-			terminal.Success(fmt.Sprintf("Profile %q saved", name))
+			terminal.Success(savedAs(name) + ". The API key wasn't checked.")
+			terminal.Print()
+			terminal.Print("To check it, run ", terminal.Strong(CommandFor(name, "ping")), ".")
 			return nil
 		},
 	}
@@ -113,21 +73,27 @@ func listCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list [name]",
 		Short: "List all profiles or show details for a specific profile",
-		Args:  cobra.MaximumNArgs(1),
+		Args:  cli.OptionalArg("name"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				name := args[0]
 				config, err := Load(name)
 				if err != nil {
-					return fmt.Errorf("profile %q not found: %w", name, err)
+					return err
 				}
 
-				terminal.Section("Profile: " + name)
-				terminal.KeyValue("Endpoint:", config.Endpoint)
-				// never the secret: this output ends up in screen shares and support messages
-				terminal.KeyValue("API key:", config.APIKey())
-				terminal.KeyValue("API secret:", "hidden")
-				terminal.KeyValue("Created At:", config.CreatedAt.Local().Format(time.RFC1123))
+				key := terminal.Clean(config.APIKey())
+				if config.APISecret() != "" {
+					// never the secret: this output ends up in screen shares and support messages
+					key += " " + terminal.Faint("(secret hidden)")
+				}
+				terminal.Print()
+				terminal.Print(terminal.Strong(terminal.Clean(name)))
+				terminal.Fields(10, []terminal.Row{
+					{Name: "Endpoint", Value: terminal.Clean(config.Endpoint)},
+					{Name: "API key", Value: key},
+					{Name: "Created", Value: terminal.FormatTime(config.CreatedAt.Format(time.RFC3339))},
+				})
 				return nil
 			}
 
@@ -137,17 +103,12 @@ func listCommand() *cobra.Command {
 			}
 
 			entries, err := os.ReadDir(dir)
-			if err != nil {
-				if os.IsNotExist(err) {
-					fmt.Println("No profiles found")
-					return nil
-				}
+			if err != nil && !os.IsNotExist(err) {
 				return err
 			}
 
-			found := false
-			terminal.Section("Available profiles")
-			var profiles []string
+			var rows [][]string
+			var unreadable []string
 			for _, entry := range entries {
 				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 					continue
@@ -155,17 +116,21 @@ func listCommand() *cobra.Command {
 				name := strings.TrimSuffix(entry.Name(), ".json")
 				config, err := Load(name)
 				if err != nil {
-					terminal.Warn(fmt.Sprintf("%s (error: %s)", name, err))
+					unreadable = append(unreadable, terminal.Clean(fmt.Sprintf("can't read the %s profile: %s", name, err)))
 					continue
 				}
-				profiles = append(profiles, fmt.Sprintf("%s (endpoint=%s key=%s)", terminal.ToString(terminal.Bold, name), config.Endpoint, config.APIKey()))
-				found = true
+				rows = append(rows, []string{terminal.Clean(name), terminal.Clean(config.Endpoint), terminal.Clean(config.APIKey())})
 			}
 
-			terminal.List(profiles)
-
-			if !found {
-				fmt.Println("No profiles found")
+			terminal.Print()
+			if len(rows) > 0 {
+				terminal.Print(terminal.Strong("Profiles"))
+				terminal.Table("  ", []string{"Name", "Endpoint", "API key"}, rows)
+			} else if len(unreadable) == 0 {
+				terminal.Print("There are no profiles yet. To add your API key, run ", terminal.Strong(CreateHint(DefaultProfileName)), ".")
+			}
+			for _, u := range unreadable {
+				terminal.Warn(u)
 			}
 			return nil
 		},
@@ -176,7 +141,7 @@ func deleteCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <name>",
 		Short: "Delete a profile",
-		Args:  cobra.ExactArgs(1),
+		Args:  cli.OneArg("profile", "staging"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			p, err := ConfigPath(name)
@@ -185,7 +150,7 @@ func deleteCommand() *cobra.Command {
 			}
 
 			if _, err := os.Stat(p); os.IsNotExist(err) {
-				return fmt.Errorf("profile %q not found", name)
+				return terminal.NewMessage(fmt.Sprintf("there's no %q profile. To see the ones you have, run ", name), terminal.Command("sc profile list"), ".")
 			}
 
 			err = os.Remove(p)
@@ -200,6 +165,14 @@ func deleteCommand() *cobra.Command {
 }
 
 const DefaultProfileName = "default"
+
+// CommandFor is the sc command that uses the named profile.
+func CommandFor(name, args string) string {
+	if name == DefaultProfileName {
+		return "sc " + args
+	}
+	return fmt.Sprintf("sc -p %s %s", name, args)
+}
 
 // CreateHint is the command that creates, or saves again, the named profile.
 func CreateHint(name string) string {
@@ -356,9 +329,9 @@ func Load(profileName string) (*Profile, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			if profileName == DefaultProfileName {
-				return nil, fmt.Errorf("no default profile configured, create one with: %s", CreateHint(profileName))
+				return nil, terminal.NewMessage("sc isn't set up yet. To add your API key, run ", terminal.Command(CreateHint(profileName)), ".")
 			}
-			return nil, fmt.Errorf("profile %q not found, create one with: %s", profileName, CreateHint(profileName))
+			return nil, terminal.NewMessage(fmt.Sprintf("there's no %q profile. To create it, run ", profileName), terminal.Command(CreateHint(profileName)), ".")
 		}
 		return nil, err
 	}

@@ -139,12 +139,12 @@ func (h *ConsoleLogHandler) Handle(_ context.Context, r slog.Record) error { //n
 		if val.Kind() == slog.KindGroup {
 			groupAttrs := val.Group()
 			if len(groupAttrs) > 0 {
-				_, _ = fmt.Fprintf(&buf, " %s={", h.color(terminal.BrightWhite, a.Key))
+				_, _ = fmt.Fprintf(&buf, " %s={", h.color(terminal.Bold, a.Key))
 				for i, ga := range groupAttrs {
 					if i > 0 {
 						buf.WriteString(", ")
 					}
-					_, _ = fmt.Fprintf(&buf, "%s=%s", h.color(terminal.BrightWhite, ga.Key), formatValue(ga.Value))
+					_, _ = fmt.Fprintf(&buf, "%s=%s", h.color(terminal.Bold, ga.Key), formatValue(ga.Value))
 				}
 				buf.WriteString("}")
 			}
@@ -156,7 +156,7 @@ func (h *ConsoleLogHandler) Handle(_ context.Context, r slog.Record) error { //n
 				buf.WriteString(str)
 			}
 		} else {
-			_, _ = fmt.Fprintf(&buf, " %s=%s", h.color(terminal.BrightWhite, a.Key), formatValue(val))
+			_, _ = fmt.Fprintf(&buf, " %s=%s", h.color(terminal.Bold, a.Key), formatValue(val))
 		}
 	}
 

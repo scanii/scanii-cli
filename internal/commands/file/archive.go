@@ -13,9 +13,9 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/uvasoftware/scanii-cli/internal/terminal"
 	"github.com/yeka/zip"
 	"golang.org/x/sync/semaphore"
 )
@@ -151,7 +151,6 @@ type feeder struct {
 	budget *semaphore.Weighted
 
 	// optional hooks for the progress bookkeeping of the caller
-	onItem        func()
 	onExtraItem   func()
 	onArchiveRead func(size uint64)
 }
@@ -169,9 +168,6 @@ func newFeeder(ctx context.Context, archive archiveOptions, out chan<- workItem)
 func (f *feeder) send(it workItem) bool {
 	select {
 	case f.out <- it:
-		if f.onItem != nil {
-			f.onItem()
-		}
 		return true
 	case <-f.ctx.Done():
 		it.finish()
@@ -285,7 +281,7 @@ func (f *feeder) expand(archivePath string, size int64) {
 		if info.skip {
 			continue
 		}
-		name := archivePath + "!" + displayName(info.name)
+		name := archivePath + "!" + terminal.Clean(info.name)
 
 		held := f.weigh(info.declared)
 		if f.budget.Acquire(f.ctx, held) != nil {
@@ -323,7 +319,7 @@ func (f *feeder) expand(archivePath string, size int64) {
 				name:     name,
 				data:     data,
 				filename: entryFilename(info.name),
-				metadata: map[string]string{"archive": archiveName, "entry": truncate(displayName(info.name), maxEntryMetadata)},
+				metadata: map[string]string{"archive": archiveName, "entry": truncate(terminal.Clean(info.name), maxEntryMetadata)},
 				release:  func() { f.budget.Release(real) },
 			}) {
 				return
@@ -398,23 +394,11 @@ func readEntry(zf *zip.File, opts archiveOptions, archiveSize int64, hint int) (
 // entryFilename is the name the API is given for an entry: its base name, with
 // either kind of separator, since archives made on Windows use backslashes.
 func entryFilename(name string) string {
-	base := path.Base(strings.ReplaceAll(displayName(name), `\`, "/"))
+	base := path.Base(strings.ReplaceAll(terminal.Clean(name), `\`, "/"))
 	if base == "." || base == "/" || base == "" {
 		return "entry"
 	}
 	return base
-}
-
-// displayName makes an entry name safe to print and to send: an archive from an
-// untrusted source can put terminal escape sequences, or bidirectional
-// overrides that disguise an extension, in it.
-func displayName(name string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return '?'
-		}
-		return r
-	}, name)
 }
 
 // truncate cuts s to at most n bytes without splitting a character.

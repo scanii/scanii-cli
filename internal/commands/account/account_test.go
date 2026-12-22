@@ -19,7 +19,7 @@ func TestShouldCallAccountEndpoint(t *testing.T) {
 		t.Fatalf("failed to create client: %s", err)
 	}
 
-	pa, err := callAccountEndpoint(context.Background(), client)
+	pa, err := callAccountEndpoint(context.Background(), client, "default")
 	if err != nil {
 		t.Fatalf("failed to call account endpoint: %s", err)
 	}

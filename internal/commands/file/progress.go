@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -32,9 +33,10 @@ type progressTracker struct {
 	stopped bool
 }
 
-func newProgressTracker(ctx context.Context, isDirectory bool, filesTotal, bytesTotal uint64, name string) *progressTracker {
+func newProgressTracker(ctx context.Context, isDirectory, async bool, filesTotal, bytesTotal uint64, name string) *progressTracker {
 	t := &progressTracker{
 		isDirectory: isDirectory,
+		async:       async,
 		filesTotal:  filesTotal,
 		bytesTotal:  bytesTotal,
 		name:        name,
@@ -44,16 +46,34 @@ func newProgressTracker(ctx context.Context, isDirectory bool, filesTotal, bytes
 		return t
 	}
 
-	t.bar = terminal.NewProgress(t.label(0), bytesTotal)
+	t.bar = terminal.NewProgress(t.verb(), bytesTotal)
+	t.fileDone(0, 0, 0)
 	return t
 }
 
-// label reports the bar label for the given number of finished files.
-func (t *progressTracker) label(filesDone uint64) string {
-	if !t.isDirectory {
-		return fmt.Sprintf("Uploading %s", t.name)
+// verb says what is going on, async runs do not scan anything themselves.
+func (t *progressTracker) verb() string {
+	if t.async {
+		return "Sending"
 	}
-	return fmt.Sprintf("Files %s/%s", terminal.FormatNumber(int64(filesDone)), terminal.FormatNumber(int64(t.filesTotal+t.extraFiles.Load()))) // #nosec G115 -- file counts, nowhere near MaxInt64
+	return "Scanning"
+}
+
+// status reports how far a directory run is, and in bold what is worth knowing
+// before it ends.
+func (t *progressTracker) status(filesDone, withFindings, failed uint64) (status, strong string) {
+	if !t.isDirectory {
+		return "", ""
+	}
+	status = fmt.Sprintf("%s of %s", terminal.FormatNumber(int64(filesDone)), terminal.Plural(t.filesTotal+t.extraFiles.Load(), "file")) // #nosec G115 -- file counts, nowhere near MaxInt64
+	var parts []string
+	if withFindings > 0 {
+		parts = append(parts, terminal.FormatNumber(int64(withFindings))+" with findings") // #nosec G115 -- a file count
+	}
+	if failed > 0 {
+		parts = append(parts, terminal.FormatNumber(int64(failed))+" failed") // #nosec G115 -- a file count
+	}
+	return status, strings.Join(parts, ", ")
 }
 
 // addBytes records bytes written to the wire, and the size of each archive as
@@ -76,12 +96,12 @@ func (t *progressTracker) addFiles(n uint64) {
 	t.extraFiles.Add(n)
 }
 
-// fileDone updates the file counter shown alongside the bar in directory mode.
-func (t *progressTracker) fileDone(filesDone uint64) {
+// fileDone updates the counts shown alongside the bar in directory mode.
+func (t *progressTracker) fileDone(filesDone, withFindings, failed uint64) {
 	if t.bar == nil {
 		return
 	}
-	t.bar.SetLabel(t.label(filesDone))
+	t.bar.SetStatus(t.status(filesDone, withFindings, failed))
 }
 
 // analyzing finishes the bar and spins until stop, for the server-side wait that
@@ -93,15 +113,7 @@ func (t *progressTracker) analyzing() {
 		return
 	}
 	t.bar.Done()
-	t.spinner = terminal.NewSpinner(t.waitLabel())
-}
-
-// waitLabel says what the wait after the upload of a single file is for.
-func (t *progressTracker) waitLabel() string {
-	if t.async {
-		return fmt.Sprintf("Submitting %s", t.name)
-	}
-	return fmt.Sprintf("Analyzing %s", t.name)
+	t.spinner = terminal.NewSpinner(fmt.Sprintf("%s %s", t.verb(), terminal.Clean(t.name)))
 }
 
 // stop clears any spinner and finishes the bar. It is idempotent, so callers can

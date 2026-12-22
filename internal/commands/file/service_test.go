@@ -84,9 +84,6 @@ func TestServiceProcessAsyncSingleFile(t *testing.T) {
 	if r.id == "" {
 		t.Fatalf("expected result to have an id")
 	}
-	if r.location == "" {
-		t.Fatalf("expected result to have a location")
-	}
 }
 
 func TestServiceProcessMultipleFiles(t *testing.T) {
@@ -198,11 +195,11 @@ func TestServiceProcessAPIError(t *testing.T) {
 		if r.err == nil {
 			t.Fatal("expected an error for a rejected request")
 		}
-		// the API's own message, not just the status code
-		if !strings.Contains(r.err.Error(), "401") || !strings.Contains(r.err.Error(), "could not authenticate") {
+		// what is wrong, not just the status code
+		if !strings.Contains(r.err.Error(), "Scanii didn't accept this API key") {
 			t.Fatalf("expected the api error message, got %q", r.err)
 		}
-		if !strings.Contains(r.err.Error(), "request id ") {
+		if !strings.Contains(r.err.Error(), "request ID ") {
 			t.Fatalf("expected the request id in the error, got %q", r.err)
 		}
 		// a rejected file has no checksum to verify against
@@ -212,6 +209,9 @@ func TestServiceProcessAPIError(t *testing.T) {
 		if r.checksum != "" || r.id != "" {
 			t.Fatalf("expected an empty result, got checksum %q and id %q", r.checksum, r.id)
 		}
+		if r.id != "" {
+			t.Fatalf("expected an empty result, got id %q", r.id)
+		}
 	})
 
 	t.Run("async", func(t *testing.T) {
@@ -220,11 +220,8 @@ func TestServiceProcessAPIError(t *testing.T) {
 		if r.err == nil {
 			t.Fatal("expected an error for a rejected request")
 		}
-		if !strings.Contains(r.err.Error(), "401") || !strings.Contains(r.err.Error(), "could not authenticate") {
+		if !strings.Contains(r.err.Error(), "Scanii didn't accept this API key") {
 			t.Fatalf("expected the api error message, got %q", r.err)
-		}
-		if r.id != "" || r.location != "" {
-			t.Fatalf("expected an empty result, got id %q and location %q", r.id, r.location)
 		}
 	})
 }

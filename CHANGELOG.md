@@ -4,6 +4,14 @@
 
 ### Changed
 
+- The text output changed, so scripts that read the text `sc` prints have to be updated. There is no stable format for scripts yet: JSON output is planned in #112. Until then, rely on exit codes only (#119).
+- New output for scan results: each starts with `FINDINGS`, `NO FINDINGS` or `FAILED`. Scanning a folder lists only the files with findings or failures, then the counts. The creation date and metadata are no longer shown after `sc files process`, only by `sc files retrieve` and `sc files fetch --wait` (#119).
+- `sc profile create` asks for the key without showing it, and for the region from a list to pick from with the arrow keys. It checks that they work before saving them, and saves nothing if they don't. It needs a terminal: anywhere else, use `--endpoint` and `--credentials`, which save without checking, as before (#119).
+- `sc files retrieve` with an ID that has no result yet says how to wait for it (#119).
+- Help is grouped by task. Errors say what to do next, start with `Error:` and no longer print the list of flags (#119).
+- New output for every other command. `sc server` keeps its name, and is described as an emulator (#119).
+- Scanii's colors for labels and progress bars, and the terminal's own color for all other text. There is no color when the output is piped or `NO_COLOR` is set, and terminals without 24-bit color get the closest of the 256 colors (#119).
+- Progress is no longer printed when the output is piped (#119).
 - These commands used to exit 0 and now exit non-zero, so check any script that relies on them (#118):
   - `sc ping`, when the API doesn't answer with a 200, for example because it refuses the key.
   - A mistyped subcommand, such as `sc files proces`.
@@ -15,7 +23,7 @@
 ### Fixed
 
 - `sc files async` no longer prints "findings: none" or counts files as analyzed before they are scanned. It says the file was submitted and how to get the result, and with a directory it lists the ID of every file (#118).
-- `sc files retrieve` says that a scan is still running instead of printing "findings: none" (#118).
+- `sc files retrieve` says that a scan is not ready instead of printing "findings: none" (#118).
 - A scan that is stopped with SIGTERM, as CI does with a job that is canceled or takes too long, exits 1 as it does on Ctrl+C. It exited 0, which looked like a finished scan. So does every other command but `sc server`, which still exits 0 because that is how it ends (#120).
 - `sc files process` reports a result that carries an error, or that has no checksum or no findings list, as a failure instead of printing "findings: none" (#118).
 - `sc files retrieve` and `sc files fetch --wait` fail when the file could not be scanned, instead of printing "Result found" and exiting 0 (#118).
@@ -32,6 +40,7 @@
 
 ### Security
 
+- `sc` replaces control characters in file names and API messages with `?`, so that they can't change what a terminal shows (#119).
 - `sc profile list <name>` shows the API key and no longer the secret. To read the secret back, use the profile file in `~/.config/scanii-cli/` (#117).
 - `sc` uses plain HTTP only when the endpoint is exactly `localhost`, `127.0.0.1` or `[::1]`, with any port, and HTTPS for everything else. Before, any host whose name started with `localhost` was sent credentials unencrypted, and `127.0.0.1` and `[::1]` did not work without TLS (#117).
 - An ID is escaped before it goes into a request, and a request that changes something is never repeated somewhere else because of a redirect. An ID such as `../../files/ID` could make `sc auth-token delete` delete a scan result and say that a token was deleted (#118).

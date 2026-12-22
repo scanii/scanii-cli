@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -79,20 +78,20 @@ func TestFormatDuration(t *testing.T) {
 }
 
 func TestFormatTime(t *testing.T) {
-	// RFC3339Nano input
-	result := FormatTime("2026-03-28T10:30:00.123456Z")
-	if result == "2026-03-28T10:30:00.123456Z" {
-		t.Fatalf("expected formatted time, got raw input: %q", result)
-	}
-	if !strings.Contains(result, "2026") {
-		t.Fatalf("expected year in output, got %q", result)
-	}
-}
+	old := time.Local
+	time.Local = time.FixedZone("EST", -5*3600)
+	defer func() { time.Local = old }()
 
-func TestFormatTimeRFC3339(t *testing.T) {
-	result := FormatTime("2026-03-28T10:30:00Z")
-	if result == "2026-03-28T10:30:00Z" {
-		t.Fatalf("expected formatted time, got raw input: %q", result)
+	for _, in := range []string{"2026-12-22T14:39:05.123456Z", "2026-12-22T14:39:05Z", "2026-12-22T09:39:05-05:00"} {
+		if got, want := FormatTime(in), "Dec 22, 2026, 9:39 AM EST"; got != want {
+			t.Errorf("FormatTime(%q) = %q, want %q", in, got, want)
+		}
+		if got, want := FormatTimeSeconds(in), "Dec 22, 2026, 9:39:05 AM EST"; got != want {
+			t.Errorf("FormatTimeSeconds(%q) = %q, want %q", in, got, want)
+		}
+		if got, want := FormatDate(in), "Dec 22, 2026"; got != want {
+			t.Errorf("FormatDate(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

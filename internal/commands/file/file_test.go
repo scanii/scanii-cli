@@ -57,7 +57,7 @@ func TestShouldProcessFetch(t *testing.T) {
 	}
 
 	t.Run("positive", func(t *testing.T) {
-		result, err := callFilesFetch(context.Background(), client, fmt.Sprintf("http://%s/static/eicar.txt", ts.Endpoint), "", "m1=v1", nil)
+		result, err := callFilesFetch(context.Background(), client, fmt.Sprintf("http://%s/static/eicar.txt", ts.Endpoint), "", "m1=v1", "default", nil)
 		if err != nil {
 			t.Fatalf("failed to process file: %s", err)
 		}
@@ -65,12 +65,9 @@ func TestShouldProcessFetch(t *testing.T) {
 		if result.id == "" {
 			t.Fatalf("expected result to have an id")
 		}
-		if result.location == "" {
-			t.Fatalf("expected result to have a location")
-		}
 
 		// retrieving it
-		retrieve, err := callFileRetrieve(context.Background(), client, result.id, 0, nil)
+		retrieve, err := callFileRetrieve(context.Background(), client, result.id, 0, "default", nil)
 		if err != nil {
 			t.Fatalf("failed to retrieve file: %s", err)
 		}
@@ -81,7 +78,7 @@ func TestShouldProcessFetch(t *testing.T) {
 	})
 
 	t.Run("negative", func(t *testing.T) {
-		result, err := callFilesFetch(context.Background(), client, fmt.Sprintf("http://%s/static/nope", ts.Endpoint), "", "m1=v1", nil)
+		result, err := callFilesFetch(context.Background(), client, fmt.Sprintf("http://%s/static/nope", ts.Endpoint), "", "m1=v1", "default", nil)
 		if err != nil {
 			t.Fatalf("failed to process file: %s", err)
 		}
@@ -89,12 +86,9 @@ func TestShouldProcessFetch(t *testing.T) {
 		if result.id == "" {
 			t.Fatalf("expected result to have an id")
 		}
-		if result.location == "" {
-			t.Fatalf("expected result to have a location")
-		}
 
 		// retrieving it — should have an error
-		retrieve, err := callFileRetrieve(context.Background(), client, result.id, 0, nil)
+		retrieve, err := callFileRetrieve(context.Background(), client, result.id, 0, "default", nil)
 		if err != nil {
 			t.Fatalf("failed to retrieve file: %s", err)
 		}
@@ -111,7 +105,7 @@ func TestCallFileRetrieveEmptyID(t *testing.T) {
 		t.Fatalf("failed to create client: %s", err)
 	}
 
-	_, err = callFileRetrieve(context.Background(), client, "", 0, nil)
+	_, err = callFileRetrieve(context.Background(), client, "", 0, "default", nil)
 	if err == nil {
 		t.Fatalf("expected error for empty id")
 	}
@@ -136,7 +130,7 @@ func TestCallFileDelete(t *testing.T) {
 		t.Fatal("expected delete call to succeed")
 	}
 
-	_, err = callFileRetrieve(context.Background(), client, result.id, 0, nil)
+	_, err = callFileRetrieve(context.Background(), client, result.id, 0, "default", nil)
 	if err == nil {
 		t.Fatal("expected retrieve after delete to fail")
 	}
@@ -163,14 +157,14 @@ func TestAPIError(t *testing.T) {
 
 	t.Run("prefers the api message", func(t *testing.T) {
 		err := apiError(413, withRequestID, &client.ErrorResponse{Error: &message})
-		if got, want := err.Error(), "status 413: File is too large (request id req_abc123)"; got != want {
+		if got, want := err.Error(), "File is too large (request ID req_abc123)"; got != want {
 			t.Fatalf("expected %q, got %q", want, got)
 		}
 	})
 
 	t.Run("falls back to the status code", func(t *testing.T) {
 		err := apiError(500, http.Header{}, nil)
-		if got, want := err.Error(), "status 500"; got != want {
+		if got, want := err.Error(), "Scanii answered with an error, status 500"; got != want {
 			t.Fatalf("expected %q, got %q", want, got)
 		}
 	})
@@ -178,7 +172,7 @@ func TestAPIError(t *testing.T) {
 	t.Run("tolerates an error response with no message", func(t *testing.T) {
 		empty := ""
 		err := apiError(502, withRequestID, &client.ErrorResponse{Error: &empty})
-		if got, want := err.Error(), "status 502 (request id req_abc123)"; got != want {
+		if got, want := err.Error(), "Scanii answered with an error, status 502 (request ID req_abc123)"; got != want {
 			t.Fatalf("expected %q, got %q", want, got)
 		}
 	})

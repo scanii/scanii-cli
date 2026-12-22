@@ -28,7 +28,7 @@ func TestAuthTokenLifeCycle(t *testing.T) {
 
 	// create:
 	targetTimeout := 10_000
-	token, err := callCreateAuthToken(context.Background(), c, targetTimeout)
+	token, err := callCreateAuthToken(context.Background(), c, targetTimeout, "default")
 	if err != nil {
 		t.Fatalf("failed to create token: %s", err)
 	}
@@ -49,7 +49,7 @@ func TestAuthTokenLifeCycle(t *testing.T) {
 	tokenID = *token.ID
 
 	t.Run("retrieve", func(t *testing.T) {
-		retrieved, err := callRetrieveAuthToken(context.Background(), c, tokenID)
+		retrieved, err := callRetrieveAuthToken(context.Background(), c, tokenID, "default")
 		if err != nil {
 			t.Fatalf("failed to retrieve token: %s", err)
 		}
@@ -83,7 +83,7 @@ func TestAuthTokenLifeCycle(t *testing.T) {
 	})
 
 	t.Run("delete", func(t *testing.T) {
-		if err := callDeleteAuthToken(context.Background(), c, tokenID); err != nil {
+		if err := callDeleteAuthToken(context.Background(), c, tokenID, "default"); err != nil {
 			t.Fatalf("failed to delete token: %s", err)
 		}
 
@@ -117,15 +117,15 @@ func TestDeleteRefused(t *testing.T) {
 		profile profile.Profile
 		want    string
 	}{
-		{"unknown token", *ts.Profile, "failed to delete token nope, status code 404"},
-		{"refused key", wrongKey, "failed to delete token nope, status code 401"},
+		{"unknown token", *ts.Profile, "there's no token with this ID. It may have expired, or been deleted already."},
+		{"refused key", wrongKey, "Scanii didn't accept this API key. Check the key and secret, then run sc profile create to save them again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := tc.profile.Client()
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = callDeleteAuthToken(t.Context(), c, "nope")
+			err = callDeleteAuthToken(t.Context(), c, "nope", "default")
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("expected %q, got %v", tc.want, err)
 			}
@@ -146,10 +146,10 @@ func TestIncompleteTokenResponses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if token, err := callCreateAuthToken(t.Context(), c, 60); err == nil {
+		if token, err := callCreateAuthToken(t.Context(), c, 60, "default"); err == nil {
 			t.Errorf("create with body %q: got %+v, want an error", body, token)
 		}
-		if token, err := callRetrieveAuthToken(t.Context(), c, "abc"); err == nil {
+		if token, err := callRetrieveAuthToken(t.Context(), c, "abc", "default"); err == nil {
 			t.Errorf("retrieve with body %q: got %+v, want an error", body, token)
 		}
 		srv.Close()

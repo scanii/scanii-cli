@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/uvasoftware/scanii-cli/internal/terminal"
 	"github.com/yeka/zip"
 )
 
@@ -629,12 +630,12 @@ func TestEntryFilename(t *testing.T) {
 	}
 }
 
-func TestDisplayNameDropsControlCharacters(t *testing.T) {
-	if got := displayName("a\x1b[31mred\nb.txt"); got != "a?[31mred?b.txt" {
+func TestEntryNamesDropControlCharacters(t *testing.T) {
+	if got := terminal.Clean("a\x1b[31mred\nb.txt"); got != "a?[31mred?b.txt" {
 		t.Fatalf("unexpected display name %q", got)
 	}
 	// a right-to-left override makes "exe.txt" read as "txt.exe"
-	if got := displayName("evil\u202etxt.exe"); got != "evil?txt.exe" {
+	if got := terminal.Clean("evil\u202etxt.exe"); got != "evil?txt.exe" {
 		t.Fatalf("unexpected display name %q", got)
 	}
 	if got := entryFilename("dir/evil\u202etxt.exe"); got != "evil?txt.exe" {

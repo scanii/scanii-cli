@@ -12,7 +12,7 @@ func TestCallFileTraceEmptyID(t *testing.T) {
 		t.Fatalf("failed to create client: %s", err)
 	}
 
-	_, err = callFileTrace(context.Background(), c, "", nil)
+	_, err = callFileTrace(context.Background(), c, "", "default", nil)
 	if err == nil {
 		t.Fatalf("expected error for empty id")
 	}
@@ -24,12 +24,12 @@ func TestCallFileTraceUnknownID(t *testing.T) {
 		t.Fatalf("failed to create client: %s", err)
 	}
 
-	_, err = callFileTrace(context.Background(), c, "doesnotexist", nil)
+	_, err = callFileTrace(context.Background(), c, "doesnotexist", "default", nil)
 	if err == nil {
 		t.Fatalf("expected error for unknown id")
 	}
-	if !strings.Contains(err.Error(), "doesnotexist") {
-		t.Fatalf("expected error to mention id, got %s", err)
+	if !strings.Contains(err.Error(), "there's no trace for this ID") {
+		t.Fatalf("expected error to say there is no trace, got %s", err)
 	}
 }
 
@@ -54,7 +54,7 @@ func TestCallFileTraceKnownID(t *testing.T) {
 		t.Fatalf("expected processed result to have an id")
 	}
 
-	trace, err := callFileTrace(context.Background(), c, processed.id, nil)
+	trace, err := callFileTrace(context.Background(), c, processed.id, "default", nil)
 	if err != nil {
 		t.Fatalf("failed to retrieve trace: %s", err)
 	}
