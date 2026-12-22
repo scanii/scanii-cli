@@ -293,7 +293,7 @@ To see a full key, run sc profile list NAME.
 	r := c.run(t, "profile", "list", "default")
 	r.mustSucceed(t)
 	contains(t, r.stdout, long, "api-us1.scanii.com")
-	r = c.run(t, "profile", "list", "--output", "json")
+	r = c.run(t, "profile", "list", "--json")
 	r.mustSucceed(t)
 	contains(t, r.stdout, long, "api-us1.scanii.com", "sck_ExampleExamplex9Tz")
 }

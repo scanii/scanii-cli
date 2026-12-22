@@ -69,7 +69,8 @@ func TestEndToEnd(t *testing.T) {
 		out := s.sc(t, 0, "profile", "create", "default", "--endpoint", s.endpoint, "--credentials", s.key+":"+s.secret)
 		mustContain(t, out, "Saved as your default profile. The API key wasn't checked.")
 		out = s.sc(t, 0, "profile", "list")
-		mustContain(t, out, "default", s.endpoint, s.key)
+		// the list shortens a key as long as this one
+		mustContain(t, out, "default", s.endpoint, s.key[:4]+"…"+s.key[len(s.key)-4:])
 		out = s.sc(t, 0, "profile", "list", "default")
 		mustContain(t, out, s.key)
 		mustNotContain(t, out, s.secret)
