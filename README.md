@@ -5,7 +5,7 @@ The Scanii CLI (`sc`) helps you build, test, and manage your [Scanii](https://ww
 **With the CLI, you can:**
 
 - Interact with the Scanii API: scan files, manage auth tokens, and check account info
-- Start a local server that simulates the Scanii API for integration testing
+- Run a Scanii emulator on your computer for integration testing, no account needed
 - Process single files or entire directories with concurrent workers and byte-level upload progress
 
 ## Installation
@@ -65,13 +65,39 @@ xattr -d com.apple.quarantine /path/to/sc
 
 ### 1. Configure a profile
 
-Set up your API credentials and endpoint:
+Save your API key and region:
+
+```shell
+sc profile create
+```
+
+It asks for the key without showing it, and for the region from a list (arrow keys to move, Enter to
+pick), and checks that they work before saving them:
+
+```
+sc: Let's set up your API key
+
+Paste your key and secret, as key:secret (hidden while you type)
+> 
+
+Which region should process your files? us1, Virginia, United States
+
+✔ Connected to us1 in 84 ms
+✔ Saved as your default profile
+
+Try it: sc files process invoice.pdf
+```
+
+The last region on the list, `local`, is this computer, for [the emulator](#the-emulator).
+
+In a script, or anywhere else without a terminal, pass both as flags. This saves them without checking
+them, which `sc ping` does:
 
 ```shell
 sc profile create --endpoint api-us1.scanii.com --credentials YOUR_KEY:YOUR_SECRET
 ```
 
-This creates a `default` profile stored in `~/.config/scanii-cli/`. Run `sc profile create` without flags to be asked for both instead. You can create named profiles for different environments:
+This creates a `default` profile stored in `~/.config/scanii-cli/`. You can create named profiles for different environments:
 
 ```shell
 sc profile create staging --endpoint localhost:4000 --credentials key:secret
@@ -81,6 +107,13 @@ List configured profiles:
 
 ```shell
 sc profile list
+```
+
+```
+Profiles
+  Name     Endpoint            API key
+  default  api-us1.scanii.com  mykey
+  staging  localhost:4000      key
 ```
 
 `sc profile list NAME` shows one profile. It shows the API key but never the secret, which is only in the profile file.
@@ -93,7 +126,16 @@ sc profile list
 sc ping
 ```
 
-`sc ping` exits non-zero when the API can't be reached or doesn't accept the key.
+```
+sc: api-us1.scanii.com, API key mykey
+✔ Connected to us1 in 84 ms
+```
+
+`sc ping` exits non-zero when the API can't be reached or doesn't accept the key:
+
+```
+Error: Scanii didn't accept this API key. Check the key and secret, then run sc profile create to save them again.
+```
 
 Use a non-default profile with the `-p` flag:
 
@@ -109,44 +151,33 @@ Synchronous scan (blocks until the result is ready):
 sc files process /path/to/file.pdf
 ```
 
+The answer comes first:
+
+```
+sc: api-us1.scanii.com, API key mykey
+
+FINDINGS  sample.txt
+          content.malicious.eicar-test-signature
+
+  ID       e353d97476fe40c6abd20418efe82b96
+  Type     text/plain
+  Size     36 B
+  SHA-1    7da9d3b0c68b1d0543acb65af4220a4745607557
+
+1 file scanned in 1.2 s
+```
+
+The label is `FINDINGS`, `NO FINDINGS` or `FAILED`. `FAILED` means the file was not scanned, so nothing is known about it.
+
+On a terminal, a bar shows the bytes sent so far. Once the last one is sent, a spinner takes its place until the result is in.
+
 Delete a processed result once you no longer need it:
 
 ```shell
 sc files delete RESULT_ID
 ```
 
-Progress is measured in bytes as they go out on the wire, so a large file
-advances smoothly while it uploads:
-
-```
-Using endpoint: api-us1.scanii.com and API key: mykey
-Processing file /path/to/backup.tar
-Uploading backup.tar  [█████████████████░░░░░░░░░░░░░]  58% (183.2 MB/314.6 MB)
-```
-
-Once the last byte is sent, the wait is on the server, so the bar gives way to a
-spinner until the result lands:
-
-```
-⠹ Analyzing backup.tar
-```
-
-```
-# /path/to/backup.tar:
-
-  id:             ff03467da11f417aa99845c91793ce0c
-  checksum/sha1:  0c4f4f069728d13bf481738ac926381477fb8975
-  content type:   application/octet-stream
-  content length:  314.6 MB
-  creation date:   Sat, 08 Aug 2026 08:41:43 EDT
-  findings:       none
-  metadata:       none
-
-✔ Completed in 4.2 s, 1 file(s) analyzed. Throughput 74.9 MB/s
-✔ Files with findings: 0, unable to process: 0 and successfully processed: 1
-```
-
-Every request records the `X-Scanii-Request-Id` the API returned — the id
+Every request records the `X-Scanii-Request-Id` the API returned, the ID
 support needs to look a specific scan up on the server side. A request that
 failed quotes it in the error; otherwise `--perf` prints it, and `-v` logs it
 for every request:
@@ -162,19 +193,49 @@ sc files async /path/to/file.pdf
 ```
 
 ```
-Submitted, not scanned yet. Get the result with: sc files retrieve 2f8c6bc027414d3db1c484cfc45b805e
+sc: api-us1.scanii.com, API key mykey
 
-✔ Completed in 312 ms, 1 file(s) submitted. Throughput 590.4 KB/s
-✔ Submitted: 1, unable to submit: 0
+✔ Sent /path/to/file.pdf. The result isn't ready yet.
+
+To get it, run:
+  sc files retrieve 2f8c6bc027414d3db1c484cfc45b805e
 ```
 
-With a directory, it lists the result ID of every file it submitted.
+With a directory, it lists the result ID of every file it sent, after the ones that failed:
+
+```
+✔ Sent 3 files. The results aren't ready yet.
+
+  2f8c6bc027414d3db1c484cfc45b805e  uploads/invoice.pdf
+  ced6a670425b401fb4505b817e7b35fe  uploads/logo.png
+  ddbfea5743894a55aa95e611aa62518d  uploads/notes.txt
+
+To get one, run:
+  sc files retrieve ID
+```
 
 Retrieve the result of an async scan:
 
 ```shell
 sc files retrieve RESULT_ID
 ```
+
+```
+sc: api-us1.scanii.com, API key mykey
+
+FINDINGS
+          content.malicious.eicar-test-signature
+
+  ID        e353d97476fe40c6abd20418efe82b96
+  Scanned   Aug 8, 2026, 9:07 AM EDT
+  Type      text/plain
+  Size      36 B
+  SHA-1     7da9d3b0c68b1d0543acb65af4220a4745607557
+  Metadata  env=production, ticket=42
+```
+
+It exits non-zero when there is no result for the ID, which is what the API answers for a scan that
+hasn't finished. Add `--wait 30` to give it up to 30 seconds.
 
 Retrieve the processing trace for a result:
 
@@ -210,30 +271,52 @@ Skip hidden files and attach metadata:
 sc files process --ignore-hidden --metadata env=production,scan_type=nightly /path/to/directory
 ```
 
-Empty files are skipped rather than uploaded — the API rejects empty content, so
-sending it only buys a `400` — and the CLI reports how many it passed over:
+While it runs, a bar on the terminal shows the bytes sent, how many files are done, and how many had findings or failed:
 
 ```
-Processing recursive directory /path/to/directory with ~12 files | ~50.3 MB
-Skipping 3 empty file(s)
+Scanning  ██████████████████████████████████████  58%  7 of 12 files  1 with findings
 ```
 
-Directories are tracked the same way. The bar fills with the bytes uploaded so
-far across every file, and the label counts the files that have come back:
+At the end, only the files with findings and the ones that failed are listed, then the counts:
 
 ```
-Using endpoint: api-us1.scanii.com and API key: mykey
-Processing recursive directory /path/to/directory with ~12 files | ~50.3 MB
-Files 7/12  [████████████████████████░░░░░░░░░░░░░░░░░░]  58% (29.7 MB/50.3 MB)
+sc: api-us1.scanii.com, API key mykey
+
+FINDINGS  uploads/quarantine/sample.txt
+          content.malicious.eicar-test-signature
+          ID e353d97476fe40c6abd20418efe82b96
+
+FAILED  uploads/huge.iso
+        File is too large (request ID req_9f3a1c)
+
+12 files in 3.1 s (50.3 MB)
+   1  with findings
+   1  failed
+  10  no findings
 ```
 
-On completion, any file that came back with findings is listed, so a directory
-scan tells you *where* the malware was and not just how much of it there was:
+Quote the request ID when you ask support about a file. At most 25 failed files are listed, and the
+count covers them all. Empty files are not sent, because the API rejects them, and are counted
+separately.
+
+`sc files process` and `sc files async` exit non-zero if any file could not be
+processed, so a scan that half-failed does not pass for a clean one in CI. The
+same goes for a scan that is stopped, with Ctrl+C or SIGTERM.
+
+When the account runs out of credits, both stop instead of sending the rest of a folder. They wait for
+the files on their way, say how many were scanned and how many were not, and exit non-zero:
 
 ```
-Using endpoint: api-us1.scanii.com and API key: mykey
-Processing recursive directory /path/to/directory with ~12 files | ~50.3 MB
-Files 12/12  [████████████████████████████████████████]  100% (50.3 MB/50.3 MB)
+Error: this account is out of credits, so sc stopped. 7 of 60 files were scanned.
+
+   7  no findings
+  53  not scanned
+
+An account owner can change the plan in Billing on https://www.scanii.com.
+```
+
+With `--archive-password` it leaves out how many were not, because it does not open the remaining
+archives to count their files.
 
 ### Encrypted ZIP archives
 
@@ -287,38 +370,6 @@ Progress counts the archives on disk: an archive's size is credited when it is o
 count grows by the entries it holds. The bytes of the entries are not part of the bar's total. Nested
 archives are not expanded.
 
-## Files with findings
-
-# /path/to/directory/quarantine/sample.txt:
-
-  id:             e353d97476fe40c6abd20418efe82b96
-  checksum/sha1:  7da9d3b0c68b1d0543acb65af4220a4745607557
-  content type:   text/plain; charset=utf-8
-  content length:  36 B
-  creation date:   Sat, 08 Aug 2026 09:07:46 EDT
-  findings:       content.malicious.eicar-test-signature
-  metadata:       none
-
-✔ Completed in 3.1 s, 12 file(s) analyzed. Throughput 16.2 MB/s
-✔ Files with findings: 1, unable to process: 0 and successfully processed: 12
-```
-
-Files the API rejected are reported as they happen, with the reason the API gave
-and the request id to quote in a support ticket. When more than a handful fail,
-the ones that scrolled past are listed again at the end of the run:
-
-```
-error: /path/to/directory/huge.iso — status 413: File is too large (request id req_9f3a1c)
-
-✔ Completed in 3.1 s, 11 file(s) analyzed. Throughput 16.2 MB/s
-warning: Files with findings: 1, unable to process: 1 and successfully processed: 11
-error: 1 of 12 file(s) could not be processed
-```
-
-`sc files process` and `sc files async` exit non-zero if any file could not be
-processed, so a scan that half-failed does not pass for a clean one in CI. The
-same goes for a scan that is stopped, with Ctrl+C or SIGTERM.
-
 ### 6. Measure where the time went
 
 `--perf` prints a breakdown of the API requests a command made, which is how to
@@ -332,37 +383,37 @@ sc files fetch --perf --wait 30 https://example.com/document.pdf
 ```
 
 ```
-## Performance
-  request id:          req_9f3a1c
-  dns:                 24 ms
-  tcp connect:         31 ms
-  tls handshake:       58 ms
-  request transfer:    3.4 s
-  server processing:   612 ms
-  response transfer:   1.2 ms
-  total:               4.1 s
-  client overhead:     104 ms
-  connection:          new
+Performance
+  Request ID           req_9f3a1c
+  DNS                  24 ms
+  TCP connect          31 ms
+  TLS handshake        58 ms
+  Request transfer     3.4 s
+  Server processing    612 ms
+  Response transfer    1.2 ms
+  Total                4.1 s
+  Client overhead      104 ms
+  Connection           new
 ```
 
 The phases run in that order and, give or take the wait for a free connection,
-add up to `total`:
+add up to `Total`:
 
 | Phase | What it covers |
 |-------|----------------|
-| `dns` | Resolving the endpoint's host name |
-| `tcp connect` | Opening the socket |
-| `tls handshake` | Negotiating TLS |
-| `request transfer` | Sending the request — for a scan, the upload |
-| `server processing` | Last request byte out to first response byte back — the API's work *plus* the round trip carrying the question and the answer |
-| `response transfer` | First response byte to the last byte of the body |
-| `total` | The whole exchange |
-| `client overhead` | The rest of the run — reading and hashing the file, building the request, printing the result |
+| `DNS` | Resolving the endpoint's host name |
+| `TCP connect` | Opening the socket |
+| `TLS handshake` | Negotiating TLS |
+| `Request transfer` | Sending the request. For a scan, that is the upload |
+| `Server processing` | Last request byte out to first response byte back: the API's work *plus* the round trip carrying the question and the answer |
+| `Response transfer` | First response byte to the last byte of the body |
+| `Total` | The whole exchange |
+| `Client overhead` | The rest of the run: reading and hashing the file, building the request, printing the result |
 
-`server processing` is measured from this end, so it cannot separate the API's
+`Server processing` is measured from this end, so it cannot separate the API's
 work from the round trip it takes to ask and be answered; against a distant
 endpoint it reads higher than what the server reports for the same request, by
-about one round trip. It is the floor for a scan — `client overhead` and the
+about one round trip. It is the floor for a scan: `Client overhead` and the
 three connection phases are the parts a caller can do something about.
 
 A phase that did not happen reads `n/a`: a pooled connection resolves no name
@@ -376,18 +427,18 @@ directory scan sends one request per file; `retrieve --wait` and `fetch --wait`
 each poll until the result lands:
 
 ```
-## Performance (mean of 128 requests)
-  dns:                 1 ms
-  tcp connect:         2 ms
-  tls handshake:       12 ms
-  request transfer:    184 ms
-  server processing:   397 ms
-  response transfer:   1.1 ms
-  total:               597 ms
-  connections:         96 of 128 reused
+Performance (mean of 128 requests)
+  DNS                  1 ms
+  TCP connect          2 ms
+  TLS handshake        12 ms
+  Request transfer     184 ms
+  Server processing    397 ms
+  Response transfer    1.1 ms
+  Total                597 ms
+  Connections          96 of 128 reused
 ```
 
-`connections` is worth watching on a directory scan. The pool is sized to
+`Connections` is worth watching on a directory scan. The pool is sized to
 `--concurrency`, so once the first wave of files has opened its connections the
 rest of the run should reuse them; a low reuse count means the run is paying a
 connect and a TLS handshake per file, and none of that shows up in the API's own
@@ -396,7 +447,7 @@ timings.
 A scan keeps 32 requests in flight by default. That number belongs to the link
 rather than to the machine: once the uplink is full, more requests in flight buy
 no throughput and cost a connection — and a TLS handshake — each. If `--perf`
-shows `request transfer` is not what the run is waiting on, there is headroom to
+shows `Request transfer` is not what the run is waiting on, there is headroom to
 raise `--concurrency`; if a directory scan reports few reused connections, it is
 already higher than the link can use.
 
@@ -415,13 +466,14 @@ sc auth-token retrieve TOKEN_ID
 sc auth-token delete TOKEN_ID
 ```
 
-`sc auth-token delete` exits non-zero when the API doesn't delete the token.
+`sc auth-token delete` exits non-zero when the API doesn't delete the token, which may then still work
+until it expires.
 
-## Local server
+## The emulator
 
-The local server is the primary way to integration-test code that talks to the Scanii API. It implements the full v2.2 API surface including file processing, auth tokens, callbacks, and fetch-by-URL -- all without requiring real credentials or network access to Scanii servers.
+`sc server` runs a Scanii emulator on your computer. It doesn't analyze files: it returns made-up results to test your code with. It is the primary way to integration-test code that talks to the Scanii API. It implements the full v2.2 API surface including file processing, auth tokens, callbacks, and fetch-by-URL -- all without requiring real credentials or network access to Scanii servers.
 
-### Starting the server
+### Starting the emulator
 
 ```shell
 sc server
@@ -430,19 +482,21 @@ sc server
 Output:
 
 ```
-Scanii local server starting
-API Key:       key
-API Secret:    secret
-Engine Rules:  5
-Callback Wait: 100ms
-Address:       http://localhost:4000
+sc: Scanii emulator running at http://localhost:4000
+   It doesn't analyze files. It returns made-up results to test your code with.
 
-Sample usage: curl -u key:secret http://localhost:4000/v2.2/ping
+  API key       key
+  API secret    secret
 
-We also provide fake sample files you can use to trigger findings:
-  content.image.nsfw.nudity:         http://localhost:4000/static/samples/image.jpg
-  content.en.language.nsfw.0:        http://localhost:4000/static/samples/language.txt
-  content.malicious.local-test-file: http://localhost:4000/static/samples/malware
+Try it
+  curl -u key:secret http://localhost:4000/v2.2/ping
+
+Sample files that return findings
+  Malware       http://localhost:4000/static/samples/malware
+  Nudity        http://localhost:4000/static/samples/image.jpg
+  Language      http://localhost:4000/static/samples/language.txt
+
+Press Ctrl+C to stop
 ```
 
 The server listens on the loopback addresses only (`127.0.0.1` and `::1`), so it is reachable from the machine it runs on and nowhere else. To accept connections from other hosts, pass `--address 0.0.0.0:4000` or set `SC_SERVER_ADDRESS`; the Docker image already does, so a published container port keeps working.
@@ -557,7 +611,7 @@ curl -u key:secret -X DELETE http://localhost:4000/v2.2/auth/tokens/TOKEN_ID
 
 ### How the engine works
 
-The local server does not perform real content analysis. Instead, it computes SHA-1 and SHA-256 hashes of uploaded content and matches them against a static rule database. The [built-in rules](internal/engine/default.json) include signatures for:
+The emulator does not perform real content analysis. Instead, it computes SHA-1 and SHA-256 hashes of uploaded content and matches them against a static rule database. The [built-in rules](internal/engine/default.json) include signatures for:
 
 | Sample file | Finding | Trigger |
 |-------------|---------|---------|
@@ -601,28 +655,28 @@ shasum -a 256 /path/to/your/test-file
 ```
 
 The rules in your file replace the built-in ones rather than adding to them, so
-`Engine Rules:` in the startup banner reflects your file alone. A config that is
+the startup text doesn't list the sample files with `--engine`. A config that is
 missing, unreadable, or not a valid rules file stops the server from starting
 instead of quietly falling back to the built-in rules:
 
 ```
 % sc server --engine foo
-error: opening engine config: open foo: no such file or directory
+Error: opening engine config: open foo: no such file or directory
 ```
 
 ### Callbacks
 
-The local server supports callbacks. When a `callback` URL is included in an async or fetch request, the server POSTs a JSON payload to that URL containing the processing result (id, findings, checksum, content_type, content_length, creation_date, and metadata). The callback fires after a configurable delay: 100ms by default, `callback_wait` in an `--engine` config, or `--callback-wait` which overrides both. The effective value is shown as `Callback Wait:` in the startup banner.
+The emulator supports callbacks. When a `callback` URL is included in an async or fetch request, the server POSTs a JSON payload to that URL containing the processing result (id, findings, checksum, content_type, content_length, creation_date, and metadata). The callback fires after a configurable delay: 100ms by default, `callback_wait` in an `--engine` config, or `--callback-wait` which overrides both. With `-v`, the startup log shows the effective value.
 
 Callbacks are fire-and-forget: if the target URL is unreachable, the delivery fails silently and the server continues operating normally.
 
 ## Using the Docker image in CI
 
-The Docker image is the simplest way to run the local server as a service in CI pipelines for integration testing.
+The Docker image is the simplest way to run the emulator as a service in CI pipelines for integration testing.
 
 ### GitHub Actions
 
-Use the `services` block to start the local server alongside your test job:
+Use the `services` block to start the emulator alongside your test job:
 
 ```yaml
 jobs:
@@ -649,7 +703,7 @@ jobs:
         run: make test-integration
 ```
 
-If you need the local server across a matrix of operating systems (including macOS and Windows where Docker `services` are not available), download the binary from GitHub Releases instead:
+If you need the emulator across a matrix of operating systems (including macOS and Windows where Docker `services` are not available), download the binary from GitHub Releases instead:
 
 ```yaml
 jobs:
@@ -679,7 +733,7 @@ jobs:
             unzip /tmp/scanii-cli-*.${EXT} -d /tmp
           fi
 
-      - name: Start local server
+      - name: Start the emulator
         shell: bash
         run: |
           /tmp/scanii-cli-*/sc server &
@@ -740,13 +794,19 @@ services:
 
 ### Test credentials
 
-When using the local server (Docker or binary), the default credentials are:
+When using the emulator (Docker or binary), the default credentials are:
 
 | Setting | Value |
 |---------|-------|
 | Endpoint | `http://localhost:4000` |
 | API Key | `key` |
 | API Secret | `secret` |
+
+## Colors and scripts
+
+Output is plain text without color when it is piped or when `NO_COLOR` is set. Terminals without 24-bit color get the closest of the 256 colors.
+
+The text is meant for people and can change in any release, so don't parse it. Use the exit code: 0 when `sc` did what you asked, non-zero when it didn't. `sc files process` exits 0 when it scanned everything, with or without findings, so the exit code does not tell you whether a file is safe.
 
 ## Global flags
 
@@ -774,14 +834,14 @@ When using the local server (Docker or binary), the default credentials are:
 | `sc auth-token create` | Create a temporary auth token |
 | `sc auth-token retrieve <id>` | Retrieve token details |
 | `sc auth-token delete <id>` | Revoke a token |
-| `sc server` | Start the local server |
+| `sc server` | Run a Scanii emulator on this computer |
 | `sc version` | Display version and build info |
 
 Run `sc help` or `sc <command> --help` for detailed usage of any command.
 
 ## Known limitations
 
-- The local server engine does not perform real content analysis; it matches files by hash only
+- The emulator engine does not perform real content analysis; it matches files by hash only
 - Requests that fail to download a remote URL via `/files/fetch` record an error but the result is still stored
 
 ## License

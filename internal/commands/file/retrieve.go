@@ -2,13 +2,12 @@ package file
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	profile2 "github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
@@ -19,8 +18,8 @@ func retrieveCommand(ctx context.Context, profileName *string, perf *bool) *cobr
 
 	cmd := &cobra.Command{
 		Use:        "retrieve [flags] [id]",
-		Short:      "Retrieve a previously created processing result",
-		Args:       cobra.ExactArgs(1),
+		Short:      "Get a result",
+		Args:       cli.OneArg("result", "RESULT_ID"),
 		ArgAliases: []string{"id"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 
@@ -28,6 +27,7 @@ func retrieveCommand(ctx context.Context, profileName *string, perf *bool) *cobr
 			if err != nil {
 				return err
 			}
+			terminal.AccountHeader(profile.Endpoint, profile.APIKey())
 			c, err := profile.Client()
 			if err != nil {
 				return err
@@ -36,14 +36,17 @@ func retrieveCommand(ctx context.Context, profileName *string, perf *bool) *cobr
 			// with --wait this covers every poll, so the summary reports the mean
 			start := time.Now()
 			timings := &perfReport{}
-			result, err := callFileRetrieve(ctx, c, args[0], wait, timings)
-			if *perf {
-				timings.print(time.Since(start))
-			}
+			defer func() {
+				if *perf {
+					timings.print(time.Since(start))
+				}
+			}()
+
+			result, err := callFileRetrieve(ctx, c, args[0], wait, *profileName, timings)
 			if err != nil {
 				return err
 			}
-			return result.err
+			return printStored(result, *profileName)
 		},
 	}
 
@@ -52,71 +55,87 @@ func retrieveCommand(ctx context.Context, profileName *string, perf *bool) *cobr
 	return cmd
 }
 
-func callFileRetrieve(ctx context.Context, c *client.Client, s string, wait int, timings *perfReport) (*resultRecord, error) {
-	if s == "" {
-		return nil, errors.New("id cannot be empty")
-	}
-
-	startTime := time.Now()
-
-	var spinner *terminal.Spinner
-	if wait > 0 {
-		spinner = terminal.NewSpinner(fmt.Sprintf("Waiting on id [%s] for up to %ds", s, wait))
-	}
-
-	// ensure spinner is always stopped
-	defer func() {
-		if spinner != nil {
-			spinner.Stop()
+// printStored shows a result that was asked for by its ID, and returns the error
+// the command ends with.
+func printStored(f *resultRecord, profileName string) error {
+	terminal.Print()
+	switch {
+	case f.err != nil:
+		var more []string
+		// without a name, the ID is what the command was given
+		if f.path != "" && f.id != "" {
+			more = append(more, terminal.Faint("ID "+terminal.Clean(f.id)))
 		}
-	}()
+		printFailedOne(f, more...)
+		return terminal.ErrShown
+	case f.pending:
+		terminal.Print("The result isn't ready yet. To wait for it, run:")
+		terminal.Print("  ", terminal.Strong(waitHint(profileName, terminal.Clean(f.id))))
+	default:
+		printResult(f, true)
+	}
+	return nil
+}
+
+func waitHint(profileName, id string) string {
+	return retrieveHint(profileName, "--wait 30 "+id)
+}
+
+// maxPollDelay is the longest time between two questions for the same result.
+const maxPollDelay = 2 * time.Second
+
+// callFileRetrieve gets a result by its ID, asking again for up to wait seconds
+// while there is none. Without a wait, the result can come back pending.
+func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int, profileName string, timings *perfReport) (*resultRecord, error) {
+	deadline := time.Now().Add(time.Duration(wait) * time.Second)
+	delay := 100 * time.Millisecond
+	limit := terminal.Plural(uint64(max(wait, 0)), "second") // #nosec G115 -- never negative
+	if wait > 0 {
+		spinner := terminal.NewSpinner("Waiting for the result, for up to " + limit)
+		defer spinner.Stop()
+	}
 
 	for {
-		slog.Debug("retrieving file", "id", s)
+		slog.Debug("retrieving file", "id", id)
 
-		resp, err := c.RetrieveFile(ctx, s)
+		resp, err := c.RetrieveFile(ctx, id)
 		if err != nil {
-			return nil, err
+			return nil, profile2.Unreachable(err)
 		}
 		timings.addResponse(&resp.Response)
 
-		if resp.StatusCode != http.StatusOK {
-			// a refused key will not be accepted on the next poll either
-			if wait == 0 || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-				return nil, fmt.Errorf("error retrieving file with id %s, status code %d", s, resp.StatusCode)
-			}
-			// continue polling if wait > 0 and we got a non-200 response
-		} else {
-			result := resultRecord{}
+		notFound := resp.StatusCode == http.StatusNotFound
+		switch {
+		case resp.StatusCode == http.StatusOK:
+			result := &resultRecord{}
 			result.fill(resp.Result)
-
-			// the caller reports the error, which is all there is to show
-			if result.err != nil {
-				result.err = fmt.Errorf("error retrieving file with id %s: %w", s, result.err)
-				return &result, nil
+			if result.err != nil || !result.pending || wait <= 0 {
+				return result, nil
 			}
-
-			if !result.pending {
-				if spinner != nil {
-					spinner.Stop()
-				}
-				terminal.Success(fmt.Sprintf("Result found in %s", terminal.FormatDuration(time.Since(startTime))))
-				printFileResult(&result)
-				return &result, nil
-			}
-
-			// Processing not complete yet — if not waiting, return what we have
-			if wait == 0 {
-				printFileResult(&result)
-				return &result, nil
-			}
+		// a refused key will not be accepted on the next poll either
+		case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, wait <= 0 && !notFound:
+			return nil, statusError(&resp.Response, profileName)
+		case wait <= 0:
+			return nil, terminal.NewMessage("there's no result for this ID yet. If you just sent the file, wait for it with:").
+				Line(2, terminal.Command(waitHint(profileName, id))).
+				Line(0).
+				Line(0, "If you sent it a while ago, check the ID and that you're using the same region.")
 		}
 
-		// Check timeout
-		if time.Since(startTime) > time.Duration(wait)*time.Second {
-			return nil, fmt.Errorf("timed out waiting for processing result after %ds", wait)
+		if !time.Now().Before(deadline) {
+			m := terminal.NewMessage("there's still no result after ", limit, ". To keep waiting, run:").
+				Line(2, terminal.Command(waitHint(profileName, id)))
+			switch {
+			case notFound:
+				m.Line(0).Line(0, "If you sent it a while ago, check the ID and that you're using the same region.")
+			case resp.StatusCode != http.StatusOK:
+				m.Line(0).Line(0, "The last answer was: ", statusError(&resp.Response, profileName))
+			}
+			return nil, m
 		}
 
-		time.Sleep(100 * time.Millisecond)
+		// most results are ready at once, and the others take a while
+		time.Sleep(min(delay, max(time.Until(deadline), 0)))
+		delay = min(delay*3/2, maxPollDelay)
 	}
 }

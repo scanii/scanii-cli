@@ -31,7 +31,7 @@ const (
 	buildVersion   = "0.0.0-e2e"
 )
 
-var idLine = regexp.MustCompile(`(?m)^\s*id:\s+(\S+)\s*$`)
+var idLine = regexp.MustCompile(`(?m)^\s*(?:ID|sc files retrieve)\s+(\S+)\s*$`)
 
 // suite is one sc binary, one running sc server and a home directory of their own.
 type suite struct {
@@ -57,19 +57,19 @@ func TestEndToEnd(t *testing.T) {
 
 	step("version", func(t *testing.T) {
 		out := s.sc(t, 0, "version")
-		mustContain(t, out, "Scanii CLI", "Version:", buildVersion)
+		mustContain(t, out, "sc: "+buildVersion, "https://www.scanii.com", "GOARCH")
 	})
 
 	step("no profile", func(t *testing.T) {
 		out := s.sc(t, 1, "ping")
-		mustContain(t, out, "no default profile configured")
+		mustContain(t, out, "sc isn't set up yet")
 	})
 
 	step("profile create", func(t *testing.T) {
 		out := s.sc(t, 0, "profile", "create", "default", "--endpoint", s.endpoint, "--credentials", s.key+":"+s.secret)
-		mustContain(t, out, `Profile "default" saved`)
+		mustContain(t, out, "Saved as your default profile. The API key wasn't checked.")
 		out = s.sc(t, 0, "profile", "list")
-		mustContain(t, out, "default", "endpoint="+s.endpoint, "key="+s.key)
+		mustContain(t, out, "default", s.endpoint, s.key)
 		out = s.sc(t, 0, "profile", "list", "default")
 		mustContain(t, out, s.key)
 		mustNotContain(t, out, s.secret)
@@ -77,12 +77,12 @@ func TestEndToEnd(t *testing.T) {
 
 	step("ping", func(t *testing.T) {
 		out := s.sc(t, 0, "ping")
-		mustContain(t, out, "Ping successful", s.endpoint)
+		mustContain(t, out, "Connected to "+s.endpoint)
 	})
 
 	step("account", func(t *testing.T) {
 		out := s.sc(t, 0, "account")
-		mustContain(t, out, "Account information", "Balance:")
+		mustContain(t, out, "Credits", "API keys", "Users")
 	})
 
 	dir := t.TempDir()
@@ -94,88 +94,87 @@ func TestEndToEnd(t *testing.T) {
 
 	step("process clean file", func(t *testing.T) {
 		out := s.sc(t, 0, "files", "process", clean)
-		mustContain(t, out, "checksum/sha1:  "+sha1Hex(cleanContent), "findings:       none",
-			"Files with findings: 0, unable to process: 0 and successfully processed: 1")
+		mustContain(t, out, "NO FINDINGS  "+clean, "SHA-1    "+sha1Hex(cleanContent), "1 file scanned in ")
 		mustNotContain(t, out, "content.malicious")
 		cleanID = resultID(t, out)
 	})
 
 	step("process malware file", func(t *testing.T) {
 		out := s.sc(t, 0, "files", "process", malware)
-		mustContain(t, out, "checksum/sha1:  "+sha1Hex(malwareContent), "findings:       "+malwareFinding,
-			"Files with findings: 1, unable to process: 0 and successfully processed: 1")
+		mustContain(t, out, "FINDINGS  "+malware, malwareFinding, "SHA-1    "+sha1Hex(malwareContent), "1 file scanned in ")
+		mustNotContain(t, out, "NO FINDINGS")
 		malwareID = resultID(t, out)
 	})
 
 	step("process directory", func(t *testing.T) {
 		out := s.sc(t, 0, "files", "process", dir)
-		mustContain(t, out, "Skipping 1 empty file(s)", "## Files with findings", "findings:       "+malwareFinding,
-			"Files with findings: 1, unable to process: 0 and successfully processed: 2")
+		mustContain(t, out, "FINDINGS  "+malware, malwareFinding, "2 files in ",
+			"1  with findings", "1  no findings", "1  empty, not scanned")
 	})
 
 	step("process missing path", func(t *testing.T) {
 		out := s.sc(t, 1, "files", "process", filepath.Join(dir, "does-not-exist"))
-		mustContain(t, out, "failed to stat path")
+		mustContain(t, out, "there's no file or folder at ")
 	})
 
 	step("retrieve", func(t *testing.T) {
 		out := s.sc(t, 0, "files", "retrieve", malwareID)
-		mustContain(t, out, "id:             "+malwareID, "findings:       "+malwareFinding)
+		mustContain(t, out, "FINDINGS", malwareFinding, "ID        "+malwareID, "Scanned   ")
 	})
 
 	step("trace", func(t *testing.T) {
 		out := s.sc(t, 0, "files", "trace", malwareID)
-		mustContain(t, out, "id:             "+malwareID)
+		mustContain(t, out, "What happened to "+malwareID)
 	})
 
 	step("async then retrieve", func(t *testing.T) {
 		out := s.sc(t, 0, "files", "async", malware)
-		mustContain(t, out, "location:", "not scanned yet", "sc files retrieve", "Submitted: 1, unable to submit: 0")
+		mustContain(t, out, "Sent "+malware, "The result isn't ready yet", "sc files retrieve")
 		mustNotContain(t, out, "findings")
 		id := resultID(t, out)
 		out = s.sc(t, 0, "files", "retrieve", "--wait", "30", id)
-		mustContain(t, out, "Result found", "findings:       "+malwareFinding)
+		mustContain(t, out, "FINDINGS", malwareFinding)
 	})
 
 	step("fetch", func(t *testing.T) {
 		location := fmt.Sprintf("http://127.0.0.1:%s/static/samples/malware", s.port)
 		out := s.sc(t, 0, "files", "fetch", "--wait", "30", location)
-		mustContain(t, out, "Request accepted", "Result found", "findings:       "+malwareFinding)
+		mustContain(t, out, "FINDINGS  "+location, malwareFinding)
 	})
 
 	step("delete", func(t *testing.T) {
 		out := s.sc(t, 0, "files", "delete", cleanID)
 		mustContain(t, out, "Processing result "+cleanID+" deleted")
 		out = s.sc(t, 1, "files", "retrieve", cleanID)
-		mustContain(t, out, "status code 404")
+		mustContain(t, out, "there's no result for this ID yet")
 	})
 
 	step("delete trace", func(t *testing.T) {
 		out := s.sc(t, 0, "files", "delete-trace", malwareID)
 		mustContain(t, out, "Processing trace "+malwareID+" deleted")
 		out = s.sc(t, 1, "files", "trace", malwareID)
-		mustContain(t, out, "no trace exists")
+		mustContain(t, out, "there's no trace for this ID")
 	})
 
 	step("auth token", func(t *testing.T) {
 		out := s.sc(t, 0, "auth-token", "create", "--timeout", "600")
-		mustContain(t, out, "expires:")
+		mustContain(t, out, "Token created", "Expires ")
 		token := resultID(t, out)
 
 		out = s.sc(t, 0, "auth-token", "retrieve", token)
-		mustContain(t, out, "id:             "+token)
+		mustContain(t, out, "ID        "+token)
 
 		// a token authenticates on its own: the id as the key and no secret
 		s.sc(t, 0, "profile", "create", "token", "--endpoint", s.endpoint, "--credentials", token+":")
 		out = s.sc(t, 0, "-p", "token", "account")
-		mustContain(t, out, "Account information")
+		mustContain(t, out, "Credits")
 
 		out = s.sc(t, 0, "auth-token", "delete", token)
-		mustContain(t, out, "Token "+token+" deleted")
+		mustContain(t, out, "Token deleted")
 		out = s.sc(t, 1, "auth-token", "delete", token)
-		mustContain(t, out, "failed to delete token "+token+", status code 404")
+		mustContain(t, out, "there's no token with this ID")
 		out = s.sc(t, 1, "-p", "token", "account")
-		mustContain(t, out, "status: 401")
+		mustContain(t, out, "didn't accept this API key")
 	})
 
 	step("wrong credentials", func(t *testing.T) {
@@ -183,9 +182,9 @@ func TestEndToEnd(t *testing.T) {
 		out := s.sc(t, 1, "-p", "wrong", "ping")
 		mustContain(t, out, "didn't accept this API key")
 		out = s.sc(t, 1, "-p", "wrong", "account")
-		mustContain(t, out, "status: 401")
+		mustContain(t, out, "didn't accept this API key")
 		out = s.sc(t, 1, "-p", "wrong", "files", "process", clean)
-		mustContain(t, out, "status 401", "unable to process: 1")
+		mustContain(t, out, "FAILED", "didn't accept this API key")
 	})
 
 	step("mistyped subcommand", func(t *testing.T) {
@@ -197,7 +196,7 @@ func TestEndToEnd(t *testing.T) {
 		out := s.sc(t, 0, "profile", "delete", "wrong")
 		mustContain(t, out, `Profile "wrong" deleted`)
 		out = s.sc(t, 1, "-p", "wrong", "ping")
-		mustContain(t, out, `profile "wrong" not found`)
+		mustContain(t, out, `there's no "wrong" profile`)
 	})
 }
 

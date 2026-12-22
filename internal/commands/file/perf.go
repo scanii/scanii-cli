@@ -10,7 +10,7 @@ import (
 )
 
 // perfLabelWidth is wide enough for the longest phase label below.
-const perfLabelWidth = 20
+const perfLabelWidth = 21
 
 // perfReport accumulates the timing breakdown of the requests a run made, so
 // that --perf can report where the wall clock actually went. A directory run
@@ -80,7 +80,7 @@ func (p *perfReport) mean() (avg client.Timings, requests int) {
 }
 
 // print writes the performance summary. elapsed is the wall clock of the whole
-// run, which is only comparable to a single request — a directory run overlaps
+// run, which is only comparable to a single request: a directory run overlaps
 // its requests, so its elapsed time is not their sum.
 func (p *perfReport) print(elapsed time.Duration) {
 	mean, requests := p.mean()
@@ -89,48 +89,49 @@ func (p *perfReport) print(elapsed time.Duration) {
 	requestID, reused := p.requestID, p.reused
 	p.mu.Unlock()
 
+	terminal.Print()
 	if requests == 0 {
-		terminal.Section("Performance")
-		terminal.Warn("no request reached the API, there is nothing to report")
+		terminal.Print(terminal.Strong("Performance"))
+		terminal.Print("  No request reached the API, so there is nothing to report.")
 		return
 	}
 
+	count := func(n int) string { return terminal.FormatNumber(int64(n)) }
 	if requests == 1 {
-		terminal.Section("Performance")
-		if requestID != "" {
-			terminal.KeyValueW("request id:", requestID, perfLabelWidth)
-		}
+		terminal.Print(terminal.Strong("Performance"))
+		terminal.Fields(perfLabelWidth, []terminal.Row{{Name: "Request ID", Value: terminal.Clean(requestID)}})
 	} else {
-		terminal.Section(fmt.Sprintf("Performance (mean of %s requests)", terminal.FormatNumber(int64(requests))))
+		terminal.Print(terminal.Strong(fmt.Sprintf("Performance (mean of %s requests)", count(requests))))
 	}
 
-	terminal.KeyValueW("dns:", perfDuration(mean.DNS), perfLabelWidth)
-	terminal.KeyValueW("tcp connect:", perfDuration(mean.Connect), perfLabelWidth)
-	terminal.KeyValueW("tls handshake:", perfDuration(mean.TLS), perfLabelWidth)
-	terminal.KeyValueW("request transfer:", perfDuration(mean.RequestTransfer), perfLabelWidth)
-	terminal.KeyValueW("server processing:", perfDuration(mean.ServerProcessing), perfLabelWidth)
-	terminal.KeyValueW("response transfer:", perfDuration(mean.ResponseTransfer), perfLabelWidth)
-	terminal.KeyValueW("total:", perfDuration(mean.Total), perfLabelWidth)
+	terminal.Fields(perfLabelWidth, []terminal.Row{
+		{Name: "DNS", Value: perfDuration(mean.DNS)},
+		{Name: "TCP connect", Value: perfDuration(mean.Connect)},
+		{Name: "TLS handshake", Value: perfDuration(mean.TLS)},
+		{Name: "Request transfer", Value: perfDuration(mean.RequestTransfer)},
+		{Name: "Server processing", Value: perfDuration(mean.ServerProcessing)},
+		{Name: "Response transfer", Value: perfDuration(mean.ResponseTransfer)},
+	})
+	terminal.Print("  ", terminal.Strong(fmt.Sprintf("%-*s%s", perfLabelWidth, "Total", perfDuration(mean.Total))))
 
+	if requests > 1 {
+		terminal.Fields(perfLabelWidth, []terminal.Row{{Name: "Connections", Value: count(reused) + " of " + count(requests) + " reused"}})
+		return
+	}
+	// whatever the run spent outside the exchange (opening and hashing the file,
+	// assembling the multipart body, printing the result) is time the API never
+	// sees, and is the first thing to look at when the CLI feels slower than the
+	// server says it was
+	if overhead := elapsed - mean.Total; overhead > 0 {
+		terminal.Fields(perfLabelWidth, []terminal.Row{{Name: "Client overhead", Value: perfDuration(overhead)}})
+	}
 	// the phases that establish a connection read as n/a on a pooled one, which
 	// is worth explaining rather than leaving to look like a measurement failure
-	if requests == 1 {
-		// whatever the run spent outside the exchange — opening and hashing the
-		// file, assembling the multipart body, printing the result — is time the
-		// API never sees, and is the first thing to look at when the CLI feels
-		// slower than the server says it was
-		if overhead := elapsed - mean.Total; overhead > 0 {
-			terminal.KeyValueW("client overhead:", perfDuration(overhead), perfLabelWidth)
-		}
-		if reused == 1 {
-			terminal.KeyValueW("connection:", "reused", perfLabelWidth)
-		} else {
-			terminal.KeyValueW("connection:", "new", perfLabelWidth)
-		}
-		return
+	connection := "new"
+	if reused == 1 {
+		connection = "reused"
 	}
-	terminal.KeyValueW("connections:", fmt.Sprintf("%s of %s reused",
-		terminal.FormatNumber(int64(reused)), terminal.FormatNumber(int64(requests))), perfLabelWidth)
+	terminal.Fields(perfLabelWidth, []terminal.Row{{Name: "Connection", Value: connection}})
 }
 
 // perfDuration reports a phase that did not happen as n/a rather than as "0 s".

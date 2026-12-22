@@ -3,7 +3,7 @@
 package terminal
 
 import (
-	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 )
@@ -43,9 +44,10 @@ const (
 )
 
 const (
-	defaultLabelWidth = 15
-	blockFilled       = '█'
-	blockEmpty        = '░'
+	blockFilled   = '█'
+	barCells      = 38
+	errorPrefix   = "Error: "
+	maxErrorWidth = 92
 )
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -59,18 +61,19 @@ var stdin io.Reader = os.Stdin
 var ttyOnce sync.Once
 var ttyResult bool
 
+// stderrIsTerminal is separate: "sc ... 2> errors.txt" leaves stdout a terminal.
+var stderrIsTerminal = sync.OnceValue(func() bool { return isTerminal(stderr) })
+
+// stderrIsScreen is true with NO_COLOR as well: it is about line breaks, which
+// are for people reading, not about escape sequences.
+var stderrIsScreen = sync.OnceValue(func() bool {
+	f, ok := stderr.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+})
+
 // IsTTY returns true if stdout is a terminal and color output is not suppressed.
 func IsTTY() bool {
-	ttyOnce.Do(func() {
-		f, ok := stdout.(*os.File)
-		if !ok {
-			ttyResult = false
-			return
-		}
-		ttyResult = term.IsTerminal(int(f.Fd())) &&
-			os.Getenv("NO_COLOR") == "" &&
-			os.Getenv("TERM") != "dumb"
-	})
+	ttyOnce.Do(func() { ttyResult = isTerminal(stdout) })
 	return ttyResult
 }
 
@@ -105,71 +108,101 @@ func styled(code, text string) string {
 	return code + text + Reset
 }
 
-// Section prints a bold section header: \n:: Title\n
-func Section(title string) {
-	_, _ = fmt.Fprintln(stdout)
-	_, _ = fmt.Fprintf(stdout, "%s %s\n", styled(Green, "##"), title)
-}
-
-// Title prints a titled header: \n# Title\n
-func Title(title string) {
-	_, _ = fmt.Fprintln(stdout)
-	if IsTTY() {
-		_, _ = fmt.Fprintf(stdout, "%s %s\n", styled(Green, "#"), title)
-	} else {
-		_, _ = fmt.Fprintf(stdout, "# %s\n", title)
-	}
-	_, _ = fmt.Fprintln(stdout)
-}
-
-// KeyValue prints an indented key-value pair with the default label width (15).
-func KeyValue(label, value string) {
-	KeyValueW(label, value, defaultLabelWidth)
-}
-
-// KeyValueW prints an indented key-value pair with a custom label width.
-func KeyValueW(label, value string, width int) {
-	_, _ = fmt.Fprintf(stdout, "  %-"+fmt.Sprint(width)+"s %s\n", label, value)
-}
-
 // Success prints a green checkmark followed by the message.
 func Success(message string) {
+	_, _ = fmt.Fprintf(stdout, "%s %s\n", styled(Green, "✔"), message)
+}
+
+// ErrShown ends a command with a failure that its output already explains.
+var ErrShown = errors.New("the error was already shown")
+
+// Header opens the output of a command.
+func Header(text string) {
 	if IsTTY() {
-		_, _ = fmt.Fprintf(stdout, "%s %s\n", styled(Green, "✔"), message)
-	} else {
-		_, _ = fmt.Fprintf(stdout, "✔ %s\n", message)
+		_, _ = fmt.Fprintf(stdout, "%s %s\n", labelSC, text)
+		return
+	}
+	_, _ = fmt.Fprintf(stdout, "sc: %s\n", text)
+}
+
+// AccountHeader opens the output of a command that uses an account.
+func AccountHeader(endpoint, key string) {
+	Header(Faint(Clean(fmt.Sprintf("%s, API key %s", endpoint, key))))
+}
+
+// Print writes one line, or a blank one without arguments, to stdout. The text
+// is written as it is: wrap what sc did not write in Clean.
+func Print(parts ...string) {
+	_, _ = fmt.Fprintln(stdout, strings.Join(parts, ""))
+}
+
+// Row is a name and its value. Fields leaves it out when it has no value.
+type Row struct{ Name, Value string }
+
+// Fields prints rows with their values lined up, width characters after the start
+// of the names.
+func Fields(width int, rows []Row) {
+	for _, r := range rows {
+		if r.Value != "" {
+			_, _ = fmt.Fprintf(stdout, "  %-*s%s\n", width, r.Name, r.Value)
+		}
 	}
 }
 
-// Error prints a red "error:" prefix to stderr.
-func Error(message string) {
+// Result prints a labeled line for a file, without a name when it is not known,
+// and the details under it.
+func Result(label Label, name string, details ...string) {
+	indent := "  "
 	if IsTTY() {
-		_, _ = fmt.Fprintf(stderr, "%s %s\n", styled(Red, "Error:"), message)
+		boldName := ""
+		if name != "" {
+			boldName = Strong(name)
+		}
+		_, _ = fmt.Fprintln(stdout, strings.TrimRight(label.String()+" "+boldName, " "))
 	} else {
-		_, _ = fmt.Fprintf(stderr, "error: %s\n", message)
+		// without the background, lining the details up is what sets the label apart
+		indent = strings.Repeat(" ", len(label.text)+2)
+		_, _ = fmt.Fprintln(stdout, strings.TrimRight(label.String()+"  "+name, " "))
+	}
+	for _, d := range details {
+		_, _ = fmt.Fprintf(stdout, "%s%s\n", indent, d)
 	}
 }
 
-// Warn prints a yellow "warning:" prefix.
+// Error prints what went wrong to stderr. The lines of a Message are only broken
+// up to fit when a terminal shows them.
+func Error(err error) {
+	var m *Message
+	if !errors.As(err, &m) || err.Error() != m.Error() {
+		m = NewMessage(err.Error())
+	}
+	color := stderrIsTerminal()
+	if !color && !stderrIsScreen() {
+		_, _ = fmt.Fprintf(stderr, "%s%s\n", errorPrefix, m)
+		return
+	}
+	width := min(getTerminalWidth(), maxErrorWidth) - len(errorPrefix)
+	width = max(width, 20)
+	lines := m.wrap(width)
+	prefix := errorPrefix
+	if color {
+		prefix = ToString(Red, strings.TrimSpace(errorPrefix)) + " "
+	}
+	_, _ = fmt.Fprintf(stderr, "%s%s\n", prefix, strings.Join(lines, "\n"+strings.Repeat(" ", len(errorPrefix))))
+	for _, l := range m.more {
+		indent := ""
+		if len(l.parts) > 0 {
+			indent = strings.Repeat(" ", l.indent)
+		}
+		for _, line := range l.wrap(width + len(errorPrefix) - l.indent) {
+			_, _ = fmt.Fprintf(stderr, "%s%s\n", indent, line)
+		}
+	}
+}
+
+// Warn prints a "Warning:" prefix.
 func Warn(message string) {
-	if IsTTY() {
-		_, _ = fmt.Fprintf(stdout, "%s %s\n", styled(Yellow, "Warning:"), message)
-	} else {
-		_, _ = fmt.Fprintf(stdout, "warning: %s\n", message)
-	}
-}
-
-// Info prints a message in the terminal's own text color, the only one sure to
-// be readable on both a dark and a light background.
-func Info(message string) {
-	_, _ = fmt.Fprintln(stdout, message)
-}
-
-// List prints a numbered list of items.
-func List(items []string) {
-	for i, item := range items {
-		_, _ = fmt.Fprintf(stdout, " %d. %s\n", i+1, item)
-	}
+	_, _ = fmt.Fprintf(stdout, "%s %s\n", Strong("Warning:"), message)
 }
 
 // ClearLine erases the current line, so that a message can be printed over a
@@ -182,103 +215,79 @@ func ClearLine() {
 	_, _ = fmt.Fprint(stdout, "\r\033[2K")
 }
 
-// ErrorList prints a numbered list of items to stderr, so that a list belonging
-// to an Error message stays on the same stream as its heading.
-func ErrorList(items []string) {
-	for i, item := range items {
-		_, _ = fmt.Fprintf(stderr, " %d. %s\n", i+1, item)
-	}
-}
-
-// Table prints an auto-aligned table with dim headers.
-func Table(headers []string, rows [][]string) {
-	cols := len(headers)
-	widths := make([]int, cols)
-
-	// compute max width per column
-	for c := 0; c < cols; c++ {
-		widths[c] = len(headers[c])
-	}
-	for _, row := range rows {
-		for c := 0; c < cols && c < len(row); c++ {
-			if len(row[c]) > widths[c] {
-				widths[c] = len(row[c])
-			}
+// Table prints an auto-aligned table with dim headers, each line starting with
+// indent.
+func Table(indent string, headers []string, rows [][]string) {
+	widths := make([]int, len(headers))
+	for _, row := range append([][]string{headers}, rows...) {
+		for c := range min(len(row), len(widths)) {
+			widths[c] = max(widths[c], utf8.RuneCountInString(row[c]))
 		}
 	}
 
-	// build format string
-	var fmtParts []string
-	for c := 0; c < cols; c++ {
-		fmtParts = append(fmtParts, fmt.Sprintf("%%-%ds", widths[c]))
-	}
-	format := strings.Join(fmtParts, "  ")
-
-	// print header in dim
-	headerArgs := make([]any, cols)
-	for i, h := range headers {
-		headerArgs[i] = h
-	}
-	_, _ = fmt.Fprintln(stdout, styled(Dim, fmt.Sprintf(format, headerArgs...)))
-
-	// print rows
-	for _, row := range rows {
-		padded := make([]any, cols)
-		for c := 0; c < cols; c++ {
+	line := func(row []string) string {
+		var sb strings.Builder
+		for c := range widths {
+			cell := ""
 			if c < len(row) {
-				padded[c] = row[c]
-			} else {
-				padded[c] = ""
+				cell = row[c]
 			}
+			sb.WriteString(cell)
+			sb.WriteString(strings.Repeat(" ", widths[c]-utf8.RuneCountInString(cell)+2))
 		}
-		_, _ = fmt.Fprintf(stdout, format+"\n", padded...)
+		return strings.TrimRight(sb.String(), " ")
+	}
+
+	_, _ = fmt.Fprintf(stdout, "%s%s\n", indent, Faint(line(headers)))
+	for _, row := range rows {
+		_, _ = fmt.Fprintf(stdout, "%s%s\n", indent, line(row))
 	}
 }
 
-// ReadLine prints a prompt and reads a line of input from stdin.
-func ReadLine(prompt string) string {
-	_, _ = fmt.Fprint(stdout, prompt)
-	scanner := bufio.NewScanner(stdin)
-	if scanner.Scan() {
-		return scanner.Text()
+// ReadSecret prints a prompt and reads a line from the terminal without showing
+// what is typed or pasted. Call it only when CanAsk.
+func ReadSecret(prompt string) (string, error) {
+	in, ok := stdin.(*os.File)
+	if !ok {
+		return "", errCanceled
 	}
-	return ""
+
+	restore, err := makeRaw(in)
+	if err != nil {
+		return "", err
+	}
+	defer restore()
+
+	line, err := term.NewTerminal(struct {
+		io.Reader
+		io.Writer
+	}{in, stdout}, "").ReadPassword(prompt)
+	if err != nil {
+		_, _ = fmt.Fprint(stdout, "\r\n")
+	}
+	return line, err
 }
 
-// ProgressBar displays a progress bar. In TTY mode it overwrites the current line.
-// In non-TTY mode it only prints the final line when current == total.
-// Silently returns when total is 0.
-func ProgressBar(label string, current, total uint64) {
-	if total == 0 {
+// renderProgress draws a single frame of a progress bar over the current line.
+// Anywhere but on a terminal it draws nothing: the result says all there is to.
+func renderProgress(label string, current, total uint64, status, strong string) {
+	if !IsTTY() || total == 0 {
 		return
 	}
 	current = min(current, total)
-	stats := fmt.Sprintf("%d%% (%d/%d)", percentOf(current, total), current, total)
-	renderProgress(label, current, total, stats, current >= total)
-}
 
-// renderProgress draws a single frame of a progress bar. In TTY mode it
-// overwrites the current line, terminating it when final is set. In non-TTY
-// mode it prints one line, and only when final is set.
-func renderProgress(label string, current, total uint64, stats string, final bool) {
-	if !IsTTY() {
-		if final {
-			_, _ = fmt.Fprintf(stdout, "%s %s\n", label, stats)
-		}
-		return
+	stats := fmt.Sprintf("  %d%%", percentOf(current, total))
+	if status != "" {
+		stats += "  " + status
 	}
-
-	termWidth := getTerminalWidth()
-	barWidth := max(termWidth-len(label)-len(stats)-7, 10) // 7 chars for spaces and brackets
-
-	filled := int(float64(current) / float64(total) * float64(barWidth))
-	bar := strings.Repeat(string(blockFilled), filled) + strings.Repeat(string(blockEmpty), barWidth-filled)
-
-	// clear to end of line so a shrinking label does not leave a tail behind
-	_, _ = fmt.Fprintf(stdout, "\r\033[2K%s  [%s]  %s", label, bar, stats)
-	if final {
-		_, _ = fmt.Fprintln(stdout)
+	length := utf8.RuneCountInString(label) + 2 + len(stats)
+	if strong != "" {
+		stats += "  " + Strong(strong)
+		length += 2 + len(strong)
 	}
+	// a line that wraps cannot be drawn over, so the bar gives way
+	width := max(min(barCells, getTerminalWidth()-length-1), 1)
+	_, _ = fmt.Fprintf(stdout, "\r\033[2K%s  %s%s", label, Bar(float64(current), float64(total), width), stats)
 }
 
 func percentOf(current, total uint64) int {
@@ -292,10 +301,11 @@ func percentOf(current, total uint64) int {
 type Spinner struct {
 	message string
 	done    chan struct{}
+	drawing sync.WaitGroup
 	stopped atomic.Bool
 }
 
-// NewSpinner creates and starts a new spinner. In non-TTY mode it prints the message once.
+// NewSpinner creates and starts a new spinner, which only shows on a terminal.
 func NewSpinner(message string) *Spinner {
 	s := &Spinner{
 		message: message,
@@ -303,11 +313,10 @@ func NewSpinner(message string) *Spinner {
 	}
 
 	if !IsTTY() {
-		_, _ = fmt.Fprintln(stdout, message)
 		return s
 	}
 
-	go func() {
+	s.drawing.Go(func() {
 		frame := 0
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
@@ -317,11 +326,11 @@ func NewSpinner(message string) *Spinner {
 				return
 			case <-ticker.C:
 				f := spinnerFrames[frame%len(spinnerFrames)]
-				_, _ = fmt.Fprintf(stdout, "\r%s %s", styled(Cyan, f), s.message)
+				_, _ = fmt.Fprintf(stdout, "\r\033[2K%s %s", f, s.message)
 				frame++
 			}
 		}
-	}()
+	})
 
 	return s
 }
@@ -330,6 +339,8 @@ func NewSpinner(message string) *Spinner {
 func (s *Spinner) Stop() {
 	if s.stopped.CompareAndSwap(false, true) {
 		close(s.done)
+		// a last frame must not land on top of what is printed next
+		s.drawing.Wait()
 		if IsTTY() {
 			_, _ = fmt.Fprint(stdout, "\r\033[2K")
 		}

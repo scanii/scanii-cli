@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"sync/atomic"
 
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
@@ -78,15 +79,21 @@ func (s *service) retrieve(ctx context.Context, id string) (*resultRecord, error
 }
 
 // process is the main function that processes the files in the stream
+// Once the API says that the account is out of credits, no other file is sent: the ones already on their way are waited for,
+// and the rest of the stream is read without reporting it to the consumer.
 // an error is returned only in catastrophic situations, individual file errors are recorded in the resultRecord and passed to the consumer for handling
 func (s *service) process(ctx context.Context, stream chan workItem, opts processOptions, consumer consumer) error {
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(opts.maxConcurrency)
+	var outOfCredits atomic.Bool
 
 	for item := range stream {
 		g.Go(func() error {
 			defer item.finish()
+			if outOfCredits.Load() {
+				return nil
+			}
 
 			path := item.name
 			r := resultRecord{path: path}
@@ -202,31 +209,37 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				result, err := s.client.ProcessFileAsync(ctx, contentType, pipeReader)
 				if err != nil {
 					_ = pipeWriter.CloseWithError(err)
+					// a request that fails closes the pipe: only a file that
+					// could not be read is a reason of its own
 					writeRes := waitForWriter()
-					if handleWriterError(writeRes) {
+					if !errors.Is(writeRes.err, io.ErrClosedPipe) && !errors.Is(writeRes.err, err) && handleWriterError(writeRes) {
 						return nil
 					}
 					slog.Debug("could not process file", "path", path, "error", err.Error())
-					r.err = err
+					r.err = profile.Unreachable(err)
 					consumer(r)
 					return nil
 				}
 
+				// the API can refuse a file before all of it was sent, and then
+				// its answer is the reason and not the upload it cut short
 				writeRes := waitForWriter()
-				if handleWriterError(writeRes) {
+				if result.StatusCode == http.StatusAccepted && handleWriterError(writeRes) {
 					return nil
 				}
 
 				r.recordRequest(&result.Response)
 
-				if result.StatusCode != http.StatusAccepted {
+				if result.OutOfCredits() {
+					outOfCredits.Store(true)
+					r.err = errOutOfCredits
+				} else if result.StatusCode != http.StatusAccepted {
 					r.err = apiError(result.StatusCode, result.Header, result.Error)
 					slog.Debug("api error processing file", "path", path, "status", result.StatusCode, "error", r.err.Error())
 				} else if result.Pending == nil || result.Pending.ID == nil || *result.Pending.ID == "" {
 					r.err = errNoID
 				} else {
 					r.id = *result.Pending.ID
-					r.location = result.Header.Get("Location")
 					r.pending = true
 				}
 
@@ -235,18 +248,21 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				result, localErr := s.client.ProcessFile(ctx, contentType, pipeReader)
 				if localErr != nil {
 					_ = pipeWriter.CloseWithError(localErr)
+					// a request that fails closes the pipe: only a file that
+					// could not be read is a reason of its own
 					writeRes := waitForWriter()
-					if handleWriterError(writeRes) {
+					if !errors.Is(writeRes.err, io.ErrClosedPipe) && !errors.Is(writeRes.err, localErr) && handleWriterError(writeRes) {
 						return nil
 					}
 					slog.Debug("could not process file", "path", path, "error", localErr.Error())
-					r.err = localErr
+					r.err = profile.Unreachable(localErr)
 					consumer(r)
 					return nil
 				}
 
+				// as above, the answer to a refused file is the reason
 				writeRes := waitForWriter()
-				if handleWriterError(writeRes) {
+				if result.StatusCode == http.StatusCreated && handleWriterError(writeRes) {
 					return nil
 				}
 
@@ -257,7 +273,10 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 
 				slog.Debug("response", "status", result.StatusCode)
 
-				if result.StatusCode != http.StatusCreated {
+				if result.OutOfCredits() {
+					outOfCredits.Store(true)
+					r.err = errOutOfCredits
+				} else if result.StatusCode != http.StatusCreated {
 					// there is no result to check the checksum against, and the
 					// error the API returned is the one worth reporting
 					r.err = apiError(result.StatusCode, result.Header, result.Error)

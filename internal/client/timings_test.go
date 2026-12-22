@@ -1,8 +1,10 @@
 package client
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -25,7 +27,12 @@ func TestDoTimesTheExchange(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := New(srv.URL)
+	// a loopback connection can open faster than the clock ticks on Windows
+	dialer := net.Dialer{Control: func(_, _ string, _ syscall.RawConn) error {
+		time.Sleep(50 * time.Millisecond)
+		return nil
+	}}
+	c, err := New(srv.URL, WithHTTPClient(&http.Client{Transport: &http.Transport{DialContext: dialer.DialContext}}))
 	if err != nil {
 		t.Fatalf("failed to create client: %s", err)
 	}
@@ -35,7 +42,7 @@ func TestDoTimesTheExchange(t *testing.T) {
 		t.Fatalf("ping failed: %s", err)
 	}
 
-	// the phases of a loopback exchange can each finish inside the clock's
+	// the other phases of a loopback exchange can each finish inside the clock's
 	// resolution, so the flag is what says it was timed, not the durations
 	if !result.Timings.Complete {
 		t.Fatal("expected the exchange to be reported as complete")

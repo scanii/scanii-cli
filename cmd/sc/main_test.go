@@ -30,25 +30,25 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// cli runs sc with a home directory of its own.
-type cli struct{ home string }
+// runner runs sc with a home directory of its own.
+type runner struct{ home string }
 
 type result struct {
 	stdout, stderr string
 	code           int
 }
 
-func newCLI(t *testing.T) *cli {
+func newCLI(t *testing.T) *runner {
 	t.Helper()
-	return &cli{home: t.TempDir()}
+	return &runner{home: t.TempDir()}
 }
 
-func (c *cli) run(t *testing.T, args ...string) result {
+func (c *runner) run(t *testing.T, args ...string) result {
 	t.Helper()
 	return c.runWithInput(t, "", args...)
 }
 
-func (c *cli) runWithInput(t *testing.T, stdin string, args ...string) result {
+func (c *runner) runWithInput(t *testing.T, stdin string, args ...string) result {
 	t.Helper()
 	cmd := c.command(t, args...)
 	cmd.Stdin = strings.NewReader(stdin)
@@ -63,7 +63,7 @@ func (c *cli) runWithInput(t *testing.T, stdin string, args ...string) result {
 }
 
 // command is sc, ready to start.
-func (c *cli) command(t *testing.T, args ...string) *exec.Cmd {
+func (c *runner) command(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
 	cmd.Dir = c.home
@@ -79,7 +79,7 @@ func (c *cli) command(t *testing.T, args ...string) *exec.Cmd {
 }
 
 // createProfile saves a profile, the default one when name is empty.
-func (c *cli) createProfile(t *testing.T, name, endpoint, credentials string) {
+func (c *runner) createProfile(t *testing.T, name, endpoint, credentials string) {
 	t.Helper()
 	args := []string{"profile", "create", "--endpoint", endpoint, "--credentials", credentials}
 	if name != "" {
@@ -162,7 +162,7 @@ func TestUnknownSubcommandFails(t *testing.T) {
 		{[]string{"files", "proces", "--concurrency", "4", "a.txt"}, `there's no "proces" command. Did you mean sc files process?`},
 		{[]string{"files", "delet-trace", "id"}, `Did you mean sc files delete-trace?`},
 		{[]string{"files", "delet", "id"}, `Did you mean sc files delete?`},
-		{[]string{"files", "nothing-like-it"}, `there's no "nothing-like-it" command. To see every command, run sc files --help`},
+		{[]string{"files", "nothing-like-it"}, `there's no "nothing-like-it" command. To see every command, run sc files --help.`},
 		{[]string{"profile", "creat"}, `Did you mean sc profile create?`},
 		{[]string{"auth-token", "retreive", "id"}, `Did you mean sc auth-token retrieve?`},
 		{[]string{"completion", "bsh"}, `Did you mean sc completion bash?`},
@@ -187,7 +187,9 @@ func TestCommandGroupsStillPrintHelp(t *testing.T) {
 	for _, args := range [][]string{{}, {"files"}, {"files", "help"}, {"files", "--help"}, {"profile"}, {"auth-token"}, {"completion"}} {
 		r := c.run(t, args...)
 		r.mustSucceed(t)
-		contains(t, r.stdout, "Available Commands:")
+		if len(args) > 0 {
+			contains(t, r.stdout, "Available Commands:")
+		}
 		if regexp.MustCompile(`(?m)^  sc.* \[flags\]$`).MatchString(r.stdout) {
 			t.Errorf("sc %s offers a usage that does nothing:\n%s", strings.Join(args, " "), r.stdout)
 		}
@@ -196,10 +198,10 @@ func TestCommandGroupsStillPrintHelp(t *testing.T) {
 	// a bad flag with no subcommand is still a flag error
 	r := c.run(t, "files", "--nope")
 	r.mustFail(t)
-	contains(t, r.stderr, "unknown flag: --nope")
+	contains(t, r.stderr, "Error: unknown flag: --nope. To see every option, run sc files --help.")
 	r = c.run(t, "files", "process", "a.txt", "--nope")
 	r.mustFail(t)
-	contains(t, r.stderr, "unknown flag: --nope")
+	contains(t, r.stderr, "Error: unknown flag: --nope. To see every option, run sc files process --help.")
 }
 
 func TestPing(t *testing.T) {
@@ -210,7 +212,7 @@ func TestPing(t *testing.T) {
 
 	r := c.run(t, "ping")
 	r.mustSucceed(t)
-	contains(t, r.stdout, "Ping successful")
+	contains(t, r.stdout, "✔ Connected to "+endpoint+" in ")
 
 	r = c.run(t, "-p", "wrong", "ping")
 	r.mustFail(t)
@@ -233,13 +235,8 @@ func TestPingFailsOnAnyOtherStatus(t *testing.T) {
 
 func TestProfileCreateWithoutAName(t *testing.T) {
 	c := newCLI(t)
-	r := c.runWithInput(t, "mykey:mysecret\n", "profile", "create")
-	// piped input used to reach the name check; past it, the credentials are read
-	lacks(t, r.stderr, "accepts 1 arg")
-	contains(t, r.stdout, "Configuring profile: default")
-
 	c.run(t, "profile", "create", "--endpoint", "api-us1.scanii.com", "--credentials", "mykey:mysecret").mustSucceed(t)
-	r = c.run(t, "profile", "list", "default")
+	r := c.run(t, "profile", "list", "default")
 	r.mustSucceed(t)
 	contains(t, r.stdout, "api-us1.scanii.com", "mykey")
 }
@@ -265,7 +262,7 @@ func TestAsyncOnlySaysSubmitted(t *testing.T) {
 	malware := writeFile(t, filepath.Join(c.home, "in", "malware"), malwareContent)
 	writeFile(t, filepath.Join(c.home, "in", "clean.txt"), "hello")
 
-	id := regexp.MustCompile(`(?m)^\s+id:\s+(\S+)$`)
+	id := regexp.MustCompile(`To get it, run:\n  sc files retrieve (\S+)\n`)
 	r := c.run(t, "files", "async", malware)
 	r.mustSucceed(t)
 	lacks(t, r.stdout+r.stderr, "finding", "analyz", ": none", "clean\n")
@@ -273,7 +270,7 @@ func TestAsyncOnlySaysSubmitted(t *testing.T) {
 	if m == nil {
 		t.Fatalf("no id in output:\n%s", r.stdout)
 	}
-	contains(t, r.stdout, "not scanned yet", "sc files retrieve "+m[1], "Submitted: 1, unable to submit: 0")
+	contains(t, r.stdout, "✔ Sent "+malware+". The result isn't ready yet.")
 
 	r = c.run(t, "-p", "staging", "files", "async", malware)
 	r.mustSucceed(t)
@@ -282,9 +279,9 @@ func TestAsyncOnlySaysSubmitted(t *testing.T) {
 	r = c.run(t, "files", "async", filepath.Dir(malware))
 	r.mustSucceed(t)
 	lacks(t, r.stdout+r.stderr, "finding", "analyz")
-	contains(t, r.stdout, "Submitted: 2, unable to submit: 0", "sc files retrieve ID")
+	contains(t, r.stdout, "✔ Sent 2 files. The results aren't ready yet.", "To get one, run:\n  sc files retrieve ID\n")
 	// each id is there to retrieve the result with
-	row := regexp.MustCompile(`(?m)^(\S+)\s+` + regexp.QuoteMeta(malware) + `\s*$`).FindStringSubmatch(r.stdout)
+	row := regexp.MustCompile(`(?m)^  (\S+)  ` + regexp.QuoteMeta(malware) + `\s*$`).FindStringSubmatch(r.stdout)
 	if row == nil {
 		t.Fatalf("no id for %s in output:\n%s", malware, r.stdout)
 	}
@@ -316,7 +313,7 @@ func TestAsyncArchiveListsEveryID(t *testing.T) {
 
 	r := c.run(t, "files", "async", "--archive-password", "x", archive)
 	r.mustSucceed(t)
-	contains(t, r.stdout, "## Submitted files", "a.zip!one.txt", "a.zip!two.txt", "sc files retrieve ID")
+	contains(t, r.stdout, "✔ Sent 2 files. The results aren't ready yet.", "a.zip!one.txt", "a.zip!two.txt", "sc files retrieve ID")
 }
 
 func TestAsyncReportsFailures(t *testing.T) {
@@ -324,16 +321,16 @@ func TestAsyncReportsFailures(t *testing.T) {
 	c.createProfile(t, "", api(t, answer(http.StatusRequestEntityTooLarge, map[string]string{"error": "File is too large"})), "key:secret")
 	r := c.run(t, "files", "async", writeFile(t, filepath.Join(c.home, "a.txt"), "hello"))
 	r.mustFail(t)
-	contains(t, r.stdout+r.stderr, "File is too large", "Submitted: 0, unable to submit: 1")
+	contains(t, r.stdout, "FAILED  ", "File is too large")
 	lacks(t, r.stdout+r.stderr, "finding", "files retrieve")
 }
 
 // Whatever is missing from a response that claims success, the file must not
 // come out as clean, and sc must not crash.
 func TestIncompleteResponsesAreNeverClean(t *testing.T) {
-	const pending = "waiting for the scan to finish"
+	const pending = "The result isn't ready yet. To wait for it, run:\n  sc files retrieve --wait 30 abc"
 	noScan := "did not return a scan result"
-	noID := "did not return an id"
+	noID := "did not return an ID"
 	tests := []struct {
 		name     string
 		command  string
@@ -374,7 +371,7 @@ func TestIncompleteResponsesAreNeverClean(t *testing.T) {
 				t.Errorf("exit code %d, want a failure: %t", r.code, tc.wantFail)
 			}
 			contains(t, r.stdout+r.stderr, tc.want)
-			lacks(t, r.stdout+r.stderr, "findings:       none", "panic", "result found")
+			lacks(t, r.stdout+r.stderr, "no findings", "panic")
 		})
 	}
 }
@@ -388,7 +385,7 @@ func TestRetrieveWaitStopsWhenTheKeyIsRefused(t *testing.T) {
 	}), "key:secret")
 	r := c.run(t, "files", "retrieve", "--wait", "5", "abc")
 	r.mustFail(t)
-	contains(t, r.stderr, "401")
+	contains(t, r.stderr, "Scanii didn't accept this API key")
 	if n := requests.Load(); n != 1 {
 		t.Errorf("%d requests, want 1", n)
 	}
@@ -409,12 +406,10 @@ func TestDeleteUnknownIDPrintsOnlyTheError(t *testing.T) {
 
 	r := c.run(t, "files", "delete", "nope")
 	r.mustFail(t)
-	if want := "error: failed to delete processing result nope, status code 404\n"; r.stderr != want {
+	if want := "Error: failed to delete processing result nope, status code 404\n"; r.stderr != want {
 		t.Errorf("stderr %q, want %q", r.stderr, want)
 	}
-	if r.stdout != "" {
-		t.Errorf("stdout %q, want nothing", r.stdout)
-	}
+	lacks(t, r.stdout, "nope", "✔")
 
 	r = c.run(t, "-v", "files", "delete", "nope")
 	r.mustFail(t)

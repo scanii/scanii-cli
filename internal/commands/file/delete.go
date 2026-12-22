@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	profile2 "github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
@@ -17,13 +18,14 @@ func deleteCommand(ctx context.Context, profileName *string, perf *bool) *cobra.
 	cmd := &cobra.Command{
 		Use:        "delete [flags] [id]",
 		Short:      "Delete a previously created processing result",
-		Args:       cobra.ExactArgs(1),
+		Args:       cli.OneArg("result", "RESULT_ID"),
 		ArgAliases: []string{"id"},
 		RunE: func(_ *cobra.Command, args []string) error {
 			profile, err := profile2.Load(*profileName)
 			if err != nil {
 				return err
 			}
+			terminal.AccountHeader(profile.Endpoint, profile.APIKey())
 			c, err := profile.Client()
 			if err != nil {
 				return err
@@ -31,14 +33,14 @@ func deleteCommand(ctx context.Context, profileName *string, perf *bool) *cobra.
 
 			start := time.Now()
 			timings := &perfReport{}
-			_, err = callFileDelete(ctx, c, args[0], timings)
 			if *perf {
-				timings.print(time.Since(start))
+				defer func() { timings.print(time.Since(start)) }()
 			}
+			_, err = callFileDelete(ctx, c, args[0], timings)
 			if err != nil {
 				return err
 			}
-			terminal.Success(fmt.Sprintf("Processing result %s deleted", args[0]))
+			terminal.Success(fmt.Sprintf("Processing result %s deleted", terminal.Clean(args[0])))
 			return nil
 		},
 	}
@@ -55,7 +57,7 @@ func callFileDelete(ctx context.Context, c *client.Client, id string, timings *p
 
 	resp, err := c.DeleteFile(ctx, id)
 	if err != nil {
-		return false, err
+		return false, profile2.Unreachable(err)
 	}
 	if timings != nil {
 		timings.addResponse(&resp.Response)
@@ -71,28 +73,33 @@ func deleteTraceCommand(ctx context.Context, profileName *string, perf *bool) *c
 	cmd := &cobra.Command{
 		Use:   "delete-trace [flags] [id]",
 		Short: "Delete the processing trace for a file",
-		Args:  cobra.ExactArgs(1),
+		Args:  cli.OneArg("result", "RESULT_ID"),
 		RunE: func(_ *cobra.Command, args []string) error {
 			profile, err := profile2.Load(*profileName)
 			if err != nil {
 				return err
 			}
+			terminal.AccountHeader(profile.Endpoint, profile.APIKey())
 			c, err := profile.Client()
 			if err != nil {
 				return err
 			}
 			start := time.Now()
+			timings := &perfReport{}
 			resp, err := c.DeleteFileTrace(ctx, args[0])
+			if err == nil {
+				timings.addResponse(&resp.Response)
+			}
 			if *perf {
-				fmt.Printf("Request completed in %s\n", time.Since(start))
+				defer func() { timings.print(time.Since(start)) }()
 			}
 			if err != nil {
-				return err
+				return profile2.Unreachable(err)
 			}
 			if resp.StatusCode != http.StatusNoContent {
-				return apiError(resp.StatusCode, resp.Header, nil)
+				return statusError(&resp.Response, *profileName)
 			}
-			terminal.Success(fmt.Sprintf("Processing trace %s deleted", args[0]))
+			terminal.Success(fmt.Sprintf("Processing trace %s deleted", terminal.Clean(args[0])))
 			return nil
 		},
 	}

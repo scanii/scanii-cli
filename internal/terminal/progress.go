@@ -1,7 +1,6 @@
 package terminal
 
 import (
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +20,8 @@ type Progress struct {
 
 	mu       sync.Mutex
 	label    string
+	status   string
+	strong   string
 	lastDraw time.Time
 	finished bool
 }
@@ -38,19 +39,20 @@ func (p *Progress) Add(n uint64) {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.draw(current, false)
+	p.draw(current)
 }
 
-// SetLabel replaces the label and repaints, at most once per redrawInterval.
-func (p *Progress) SetLabel(label string) {
+// SetStatus replaces the text after the percentage, and the one in bold after
+// it, and repaints at most once per redrawInterval.
+func (p *Progress) SetStatus(status, strong string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.label = label
-	p.draw(p.current.Load(), false)
+	p.status, p.strong = status, strong
+	p.draw(p.current.Load())
 }
 
-// Done paints the bar one final time and terminates the line. It is idempotent,
-// so a caller that finishes the bar early can safely defer another call.
+// Done clears the bar, so that the result takes its place. It is idempotent, so a
+// caller that finishes the bar early can safely defer another call.
 func (p *Progress) Done() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -58,7 +60,9 @@ func (p *Progress) Done() {
 		return
 	}
 	p.finished = true
-	p.draw(p.current.Load(), true)
+	if !p.lastDraw.IsZero() {
+		ClearLine()
+	}
 }
 
 // Current returns the bytes reported so far.
@@ -67,16 +71,10 @@ func (p *Progress) Current() uint64 {
 }
 
 // draw repaints the bar. The caller must hold p.mu.
-func (p *Progress) draw(current uint64, final bool) {
-	if p.total == 0 || p.finished && !final {
-		return
-	}
-	if !final && time.Since(p.lastDraw) < redrawInterval {
+func (p *Progress) draw(current uint64) {
+	if p.total == 0 || p.finished || time.Since(p.lastDraw) < redrawInterval {
 		return
 	}
 	p.lastDraw = time.Now()
-
-	current = min(current, p.total)
-	stats := fmt.Sprintf("%d%% (%s/%s)", percentOf(current, p.total), FormatBytes(current), FormatBytes(p.total))
-	renderProgress(p.label, current, p.total, stats, final)
+	renderProgress(p.label, current, p.total, p.status, p.strong)
 }

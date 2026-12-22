@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
 // rejectUnknownSubcommands makes every command under cmd that only groups
@@ -45,17 +46,13 @@ func rejectUnknownSubcommands(cmd *cobra.Command) {
 // unknownSubcommand is the error for a subcommand that does not exist, naming
 // the closest one that does.
 func unknownSubcommand(cmd *cobra.Command, name string) error {
-	// the message says everything, cobra's own copy and the usage page add nothing
-	cmd.SilenceErrors = true
-	cmd.SilenceUsage = true
-
 	// SuggestionsFor lists matches in command order, so widen the distance until
 	// something matches to get the closest first
 	for distance := 1; distance <= 2; distance++ {
 		cmd.SuggestionsMinimumDistance = distance
 		if s := cmd.SuggestionsFor(name); len(s) > 0 {
-			return fmt.Errorf("there's no %q command. Did you mean %s %s?", name, cmd.CommandPath(), s[0])
+			return terminal.NewMessage(fmt.Sprintf("there's no %q command. Did you mean ", name), terminal.Command(cmd.CommandPath()+" "+s[0]), "?")
 		}
 	}
-	return fmt.Errorf("there's no %q command. To see every command, run %s --help", name, cmd.CommandPath())
+	return terminal.NewMessage(fmt.Sprintf("there's no %q command. To see every command, run ", name), terminal.Command(cmd.CommandPath()+" --help"), ".")
 }

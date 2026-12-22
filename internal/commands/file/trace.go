@@ -2,13 +2,12 @@ package file
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	profile2 "github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
@@ -18,7 +17,7 @@ func traceCommand(ctx context.Context, profileName *string, perf *bool) *cobra.C
 	cmd := &cobra.Command{
 		Use:        "trace [flags] [id]",
 		Short:      "Retrieve the processing trace for a previously created processing result",
-		Args:       cobra.ExactArgs(1),
+		Args:       cli.OneArg("result", "RESULT_ID"),
 		ArgAliases: []string{"id"},
 		RunE: func(_ *cobra.Command, args []string) error {
 
@@ -26,6 +25,7 @@ func traceCommand(ctx context.Context, profileName *string, perf *bool) *cobra.C
 			if err != nil {
 				return err
 			}
+			terminal.AccountHeader(profile.Endpoint, profile.APIKey())
 			c, err := profile.Client()
 			if err != nil {
 				return err
@@ -33,7 +33,7 @@ func traceCommand(ctx context.Context, profileName *string, perf *bool) *cobra.C
 
 			start := time.Now()
 			timings := &perfReport{}
-			_, err = callFileTrace(ctx, c, args[0], timings)
+			_, err = callFileTrace(ctx, c, args[0], *profileName, timings)
 			if *perf {
 				timings.print(time.Since(start))
 			}
@@ -54,28 +54,20 @@ type traceEventRecord struct {
 	message   string
 }
 
-func callFileTrace(ctx context.Context, c *client.Client, id string, timings *perfReport) (*traceRecord, error) {
-	if id == "" {
-		return nil, errors.New("id cannot be empty")
-	}
-
+func callFileTrace(ctx context.Context, c *client.Client, id, profileName string, timings *perfReport) (*traceRecord, error) {
 	slog.Debug("retrieving trace", "id", id)
 
 	resp, err := c.RetrieveTrace(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, profile2.Unreachable(err)
 	}
 	timings.addResponse(&resp.Response)
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("no trace exists for processing id %s", id)
+		return nil, terminal.NewMessage("there's no trace for this ID. Check the ID and that you're using the same region.")
 	}
-
 	if resp.StatusCode != http.StatusOK {
-		if resp.Error != nil && resp.Error.Error != nil {
-			return nil, fmt.Errorf("error retrieving trace for id %s: %s", id, *resp.Error.Error)
-		}
-		return nil, fmt.Errorf("error retrieving trace for id %s, status code %d", id, resp.StatusCode)
+		return nil, statusError(&resp.Response, profileName)
 	}
 
 	tr := resp.Trace
@@ -101,17 +93,16 @@ func callFileTrace(ctx context.Context, c *client.Client, id string, timings *pe
 }
 
 func printTraceResult(r *traceRecord) {
-	terminal.KeyValue("id:", r.id)
-
+	terminal.Print()
+	terminal.Print(terminal.Strong("What happened to " + terminal.Clean(r.id)))
 	if len(r.events) == 0 {
-		terminal.KeyValue("events:", "none")
+		terminal.Print("  Nothing was recorded.")
 		return
 	}
 
 	rows := make([][]string, 0, len(r.events))
 	for _, e := range r.events {
-		rows = append(rows, []string{terminal.FormatTime(e.timestamp), e.message})
+		rows = append(rows, []string{terminal.Clean(terminal.FormatTimeSeconds(e.timestamp)), terminal.Clean(e.message)})
 	}
-	fmt.Println("  events:")
-	terminal.Table([]string{"timestamp", "message"}, rows)
+	terminal.Table("  ", []string{"When", "Event"}, rows)
 }

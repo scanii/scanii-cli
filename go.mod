@@ -11,6 +11,7 @@ require (
 	github.com/spf13/pflag v1.0.10
 	github.com/yeka/zip v0.0.0-20231116150916-03d6312748a9
 	golang.org/x/sync v0.21.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
 
@@ -18,5 +19,4 @@ require (
 	github.com/go-chi/chi/v5 v5.4.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 )

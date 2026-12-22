@@ -19,7 +19,7 @@ import (
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
-// Flags holds configuration for the mock server.
+// Flags holds configuration for the emulator.
 type Flags struct {
 	Address   string
 	Engine    string
@@ -33,16 +33,14 @@ type Flags struct {
 	CallBackWait *time.Duration
 }
 
-// RunServer starts the mock Scanii server. This function blocks until the
+// RunServer starts the Scanii emulator. This function blocks until the
 // server stops, and returns an error if it could not be started.
 func RunServer(flags *Flags) error {
 	if flags.Key == "" {
-		terminal.Info("No API key provided, generating one...")
 		flags.Key = fmt.Sprintf("akk_%s", identifiers.GenerateShort())
 	}
 
 	if flags.Secret == "" {
-		terminal.Info("No API secret provided, generating one...")
 		flags.Secret = fmt.Sprintf("aks_%s", identifiers.GenerateSecure())
 	}
 
@@ -111,28 +109,14 @@ func RunServer(flags *Flags) error {
 		ErrorLog:     slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
 	}
 	slog.Debug("storage directory", "path", flags.Data)
-
-	terminal.Title("Scanii local server starting")
-	terminal.KeyValue("API Key:", flags.Key)
-	terminal.KeyValue("API Secret:", flags.Secret)
-	terminal.KeyValue("Engine Rules:", fmt.Sprintf("%d", eng.RuleCount()))
-	terminal.KeyValue("Callback Wait:", eng.CallbackWait().String())
-	//goland:noinspection HttpUrlsUsage
-	terminal.KeyValue("Address:", fmt.Sprintf("http://%s", flags.Address))
-	//goland:noinspection HttpUrlsUsage
-	fmt.Println()
-	terminal.Info(fmt.Sprintf("Sample usage: curl -u %s:%s http://%s/v2.2/ping", flags.Key, flags.Secret, flags.Address))
-	terminal.Section("We also provide fake sample files you can use to trigger findings:")
-	terminal.Info(fmt.Sprintf("∙ content.image.nsfw.nudity: http://%s/static/samples/image.jpg", flags.Address))
-	terminal.Info(fmt.Sprintf("∙ content.en.language.nsfw.0: http://%s/static/samples/language.txt", flags.Address))
-	terminal.Info(fmt.Sprintf("∙ content.malicious.local-test-file: http://%s/static/samples/malware", flags.Address))
-	fmt.Println()
-	terminal.Warn("This server is for testing purposes only files aren't really analyzed.")
+	slog.Debug("engine", "rules", eng.RuleCount(), "callback_wait", eng.CallbackWait().String())
 
 	listeners, err := listen(flags.Address)
 	if err != nil {
 		return err
 	}
+
+	printBanner(flags)
 
 	if flags.ReadyChan != nil {
 		flags.ReadyChan <- true
@@ -146,6 +130,33 @@ func RunServer(flags *Flags) error {
 	err = <-errs
 	_ = srv.Close()
 	return fmt.Errorf("serving: %w", err)
+}
+
+// printBanner says where the emulator is and how to use it, once it is there.
+func printBanner(flags *Flags) {
+	//goland:noinspection HttpUrlsUsage
+	address := "http://" + flags.Address
+
+	terminal.Header("Scanii emulator running at " + terminal.Strong(address))
+	terminal.Print("   It doesn't analyze files. It returns made-up results to test your code with.")
+	terminal.Print()
+	terminal.Print("  API key       ", flags.Key)
+	terminal.Print("  API secret    ", flags.Secret)
+	terminal.Print()
+	terminal.Print(terminal.Strong("Try it"))
+	terminal.Print(fmt.Sprintf("  curl -u %s:%s %s/v2.2/ping", flags.Key, flags.Secret, address))
+
+	// the rules of an --engine file replace the ones that match the samples
+	if flags.Engine == "" {
+		terminal.Print()
+		terminal.Print(terminal.Strong("Sample files that return findings"))
+		terminal.Print("  Malware       ", address, "/static/samples/malware")
+		terminal.Print("  Nudity        ", address, "/static/samples/image.jpg")
+		terminal.Print("  Language      ", address, "/static/samples/language.txt")
+	}
+
+	terminal.Print()
+	terminal.Print(terminal.Faint("Press Ctrl+C to stop"))
 }
 
 // listen binds address. A "localhost" host binds both loopback addresses, so
@@ -225,7 +236,9 @@ func Command() *cobra.Command {
 			}
 			return RunServer(&serverF)
 		},
-		Short: "Start a mock server suitable for testing purposes",
+		Short: "Run a Scanii emulator on this computer, no account needed",
+		Long: `Run a Scanii emulator on this computer, no account needed.
+It doesn't analyze files. It returns made-up results to test your code with.`,
 	}
 
 	address := defaultAddress

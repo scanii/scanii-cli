@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/gops/agent"
 	"github.com/spf13/cobra"
 	"github.com/uvasoftware/scanii-cli/internal/buildinfo"
+	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/commands/account"
 	"github.com/uvasoftware/scanii-cli/internal/commands/authtoken"
 	"github.com/uvasoftware/scanii-cli/internal/commands/file"
@@ -17,7 +19,6 @@ import (
 
 	"log/slog"
 	"os"
-	"runtime/debug"
 	"strings"
 )
 
@@ -28,7 +29,9 @@ var (
 
 func main() {
 	if err := rootCommand().Execute(); err != nil {
-		terminal.Error(err.Error())
+		if !errors.Is(err, terminal.ErrShown) {
+			terminal.Error(err)
+		}
 		os.Exit(1)
 	}
 }
@@ -40,8 +43,11 @@ func rootCommand() *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:     "sc",
 		Version: buildinfo.Version(),
-		Short:   "Scanii CLI",
-		Long:    "A CLI to help you integrate Scanii (https://www.scanii.com) with your application",
+		Short:   "Scanii from your terminal",
+		// main prints the error, and it says what to do next: the list of flags
+		// would only push it off the screen
+		SilenceErrors: true,
+		SilenceUsage:  true,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			if verbose {
 				level := slog.LevelDebug
@@ -49,9 +55,6 @@ func rootCommand() *cobra.Command {
 				slog.SetDefault(slog.New(handler))
 				slog.Debug("running in debug mode")
 			}
-
-			cmd.SilenceUsage = true
-			cmd.SilenceErrors = true
 
 			exitOnSignals(cmd.CommandPath() == "sc server")
 			if err := agent.Listen(agent.Options{}); err != nil {
@@ -64,15 +67,7 @@ func rootCommand() *cobra.Command {
 		Use:   "version",
 		Short: "Display app and runtime information",
 		Run: func(_ *cobra.Command, _ []string) {
-			bi, _ := debug.ReadBuildInfo()
-			terminal.Section("Scanii CLI (https://www.scanii.com)")
-			terminal.KeyValue("Version:", buildinfo.Version())
-			terminal.KeyValue("Date:", buildinfo.Date())
-			terminal.KeyValue("Go Version:", bi.GoVersion)
-			terminal.Section("Build settings")
-			for _, e := range bi.Settings {
-				terminal.KeyValue(e.Key+":", e.Value)
-			}
+			printVersion()
 		},
 	}
 
@@ -90,6 +85,7 @@ func rootCommand() *cobra.Command {
 
 	// cobra adds these two on Execute; adding them now lets the check below reach
 	// them too, "sc completion" has subcommands of its own
+	rootCmd.SetFlagErrorFunc(cli.FlagError)
 	rootCmd.InitDefaultHelpCmd()
 	rootCmd.InitDefaultCompletionCmd()
 	rejectUnknownSubcommands(rootCmd)
@@ -98,6 +94,15 @@ func rootCommand() *cobra.Command {
 	// own still does nothing, so keep it out of the usage
 	rootCmd.SetUsageTemplate(strings.Replace(rootCmd.UsageTemplate(),
 		"{{if .Runnable}}", "{{if and .Runnable (not .HasSubCommands)}}", 1))
+
+	defaultHelp := rootCmd.HelpFunc()
+	rootCmd.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		if cmd == rootCmd {
+			printHelp(rootCmd)
+			return
+		}
+		defaultHelp(cmd, args)
+	})
 
 	return rootCmd
 }

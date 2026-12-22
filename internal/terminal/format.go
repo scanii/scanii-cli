@@ -76,16 +76,35 @@ func formatUnit(value float64, unit string) string {
 	return s + " " + unit
 }
 
-// FormatTime parses an ISO8601/RFC3339 time string and returns it formatted
-// in RFC1123 in the local timezone. If parsing fails, the original string is returned.
+// FormatTime shows an RFC 3339 time in the local time zone, as in "Dec 22, 2026,
+// 9:39 AM EST". What it cannot read it returns as it is.
 func FormatTime(s string) string {
-	t, err := time.Parse(time.RFC3339Nano, s)
+	return formatAs(s, "Jan 2, 2006, 3:04 PM MST")
+}
+
+// FormatTimeSeconds is FormatTime for when the seconds matter.
+func FormatTimeSeconds(s string) string {
+	return formatAs(s, "Jan 2, 2006, 3:04:05 PM MST")
+}
+
+// FormatDate is FormatTime for when only the day matters, as in "Nov 22, 2026".
+func FormatDate(s string) string {
+	return formatAs(s, "Jan 2, 2006")
+}
+
+func formatAs(s, layout string) string {
+	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
-		// try without nanoseconds
-		t, err = time.Parse(time.RFC3339, s)
-		if err != nil {
-			return s
-		}
+		return s
 	}
-	return t.Local().Format(time.RFC1123)
+	return t.Local().Format(layout)
+}
+
+// Plural is a count and its noun, as in "1 file" and "1,500 files".
+func Plural(n uint64, noun string) string {
+	s := FormatNumber(int64(n)) + " " + noun // #nosec G115 -- a count of files, nowhere near MaxInt64
+	if n != 1 {
+		s += "s"
+	}
+	return s
 }
