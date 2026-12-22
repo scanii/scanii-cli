@@ -881,7 +881,7 @@ sc files process uploads --output json | jq -e '.error == null and (.files | len
 
 ### Errors
 
-The `error` next to `files` says what stopped a run that has something to show for it, for example the account running out of credits half way through a folder. A command that fails outright prints only the error:
+The `error` next to `files` says what stopped a run that has something to show for it, for example the account running out of credits half way through a folder. Files can then be missing from the list if a folder couldn't be read, and `message` says so. A command that fails outright prints only the error:
 
 ```json
 {

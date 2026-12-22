@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -342,6 +343,34 @@ func TestFolderThatChanges(t *testing.T) {
 			t.Errorf("got %s", r.stdout)
 		}
 	}
+}
+
+// Without the second reason, the list would look like all the files there are.
+func TestJSONOutOfCreditsAndUnreadableFolder(t *testing.T) {
+	c := newCLI(t)
+	gone := filepath.Join(c.home, "uploads", "gone")
+	var requests atomic.Int32
+	endpoint := api(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			if err := os.RemoveAll(gone); err != nil {
+				t.Error(err)
+			}
+			scanned(w, r)
+			return
+		}
+		answer(http.StatusForbidden, map[string]string{"error": "this account is out of credits"})(w, r)
+	})
+	c.createProfile(t, "", endpoint, "key:secret")
+	for _, name := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "gone/e.txt", "z.txt"} {
+		writeFile(t, filepath.Join(c.home, "uploads", name), "good")
+	}
+	r := c.run(t, "files", "process", "-c", "1", "uploads", "--output", "json")
+	r.mustFail(t)
+	s, _ := r.scan(t)
+	if s.Error == nil || s.Error.Status != 403 {
+		t.Fatalf("error: %+v", s.Error)
+	}
+	contains(t, s.Error.Message, "this account is out of credits, and sc stopped reading uploads, so some files were never sent: ")
 }
 
 func TestJSONChecksumMismatch(t *testing.T) {

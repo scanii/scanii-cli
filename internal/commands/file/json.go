@@ -2,6 +2,7 @@ package file
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"time"
 
@@ -193,6 +194,9 @@ func writeScan(p *profile.Profile, r *scanReport, perf bool) error {
 
 	var stopped error
 	switch {
+	// the walk goes on without credits, to name the files that are left
+	case r.outOfCredits && r.walkErr != nil:
+		stopped = fmt.Errorf("%w, and sc %w", r.creditsErr, r.walkFailure())
 	case r.outOfCredits:
 		stopped = r.creditsErr
 	case r.walkErr != nil:
