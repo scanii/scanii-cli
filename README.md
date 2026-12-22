@@ -71,14 +71,14 @@ Save your API key and region:
 sc profile create
 ```
 
-It asks for the key without showing it, and for the region from a list (arrow keys to move, Enter to
-pick), and checks that they work before saving them:
+It asks for the key, with a dot in place of each character of the secret, and for the region from a list
+(arrow keys to move, Enter to pick), and checks that they work before saving them:
 
 ```
 sc: Let's set up your API key
 
-Paste your key and secret, as key:secret (hidden while you type)
-> 
+Paste your key and secret, as key:secret (the secret stays hidden)
+> YOUR_KEY:•••••••••••
 
 Which region should process your files? us1, Virginia, United States
 

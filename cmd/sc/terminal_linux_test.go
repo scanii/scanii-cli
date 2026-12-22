@@ -202,12 +202,13 @@ func TestSetupOnATerminal(t *testing.T) {
 		t.Errorf("exit code %d, want 1", code)
 	}
 	contains(t, out, "Scanii didn't accept this API key, so it wasn't saved.")
-	lacks(t, out, "saved as", "wrongsecret", "mykey")
+	contains(t, out, "> mykey:"+strings.Repeat("•", len("wrongsecret"))+"\n")
+	lacks(t, out, "saved as", "wrongsecret")
 	if r := c.run(t, "profile", "list", "default"); r.code == 0 {
 		t.Errorf("a refused key was saved: %+v", r)
 	}
 
-	// Ctrl+C at the hidden prompt has to leave the terminal showing what is typed
+	// Ctrl+C at the prompt for the key has to leave the terminal showing what is typed
 	out, code = c.screen(t, nil, [][2]string{{"> ", "my\x03"}}, "profile", "create")
 	if code != 1 {
 		t.Errorf("exit code %d, want 1", code)
@@ -218,9 +219,9 @@ func TestSetupOnATerminal(t *testing.T) {
 	if code != 0 {
 		t.Errorf("exit code %d, want 0", code)
 	}
-	contains(t, out, "(hidden while you type)", "✔\x1b[0m Connected to localhost:4000 in ",
+	contains(t, out, "(the secret stays hidden)", "> mykey:"+strings.Repeat("•", len("topsecret"))+"\n", "✔\x1b[0m Connected to localhost:4000 in ",
 		"Saved as the staging profile", "sc -p staging files process invoice.pdf")
-	lacks(t, out, "topsecret", "mykey")
+	lacks(t, out, "topsecret")
 	contains(t, out, "\x1b[48;5;220m\x1b[38;5;236m\x1b[1m > us1    Virginia, United States \x1b[0m",
 		"\x1b[48;5;220m\x1b[38;5;236m\x1b[1m > local  This computer, for sc server \x1b[0m")
 	// what stays on the screen is what follows the last time the list was erased

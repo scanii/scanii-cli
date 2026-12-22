@@ -73,8 +73,8 @@ func setUp(ctx context.Context, name string) error {
 
 	terminal.Header("Let's set up your API key")
 	terminal.Print()
-	terminal.Print("Paste your key and secret, as key:secret ", terminal.Faint("(hidden while you type)"))
-	credentials, err := terminal.ReadSecret("> ")
+	terminal.Print("Paste your key and secret, as key:secret ", terminal.Faint("(the secret stays hidden)"))
+	credentials, err := terminal.ReadCredentials("> ")
 	if err != nil {
 		return canceled(name)
 	}
