@@ -50,17 +50,8 @@ func (c *cli) run(t *testing.T, args ...string) result {
 
 func (c *cli) runWithInput(t *testing.T, stdin string, args ...string) result {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
-	cmd.Dir = c.home
+	cmd := c.command(t, args...)
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Env = append(os.Environ(),
-		runMainEnv+"=1",
-		"HOME="+c.home,
-		"USERPROFILE="+c.home,
-		"GOPS_CONFIG_DIR="+filepath.Join(c.home, "gops"),
-		// a race build otherwise sleeps for a second on every exit
-		"GORACE=atexit_sleep_ms=0",
-	)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -69,6 +60,22 @@ func (c *cli) runWithInput(t *testing.T, stdin string, args ...string) result {
 		t.Fatalf("running sc %s: %s", strings.Join(args, " "), err)
 	}
 	return result{stdout: stdout.String(), stderr: stderr.String(), code: cmd.ProcessState.ExitCode()}
+}
+
+// command is sc, ready to start.
+func (c *cli) command(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
+	cmd.Dir = c.home
+	cmd.Env = append(os.Environ(),
+		runMainEnv+"=1",
+		"HOME="+c.home,
+		"USERPROFILE="+c.home,
+		"GOPS_CONFIG_DIR="+filepath.Join(c.home, "gops"),
+		// a race build otherwise sleeps for a second on every exit
+		"GORACE=atexit_sleep_ms=0",
+	)
+	return cmd
 }
 
 // createProfile saves a profile, the default one when name is empty.

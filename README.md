@@ -316,7 +316,8 @@ error: 1 of 12 file(s) could not be processed
 ```
 
 `sc files process` and `sc files async` exit non-zero if any file could not be
-processed, so a scan that half-failed does not pass for a clean one in CI.
+processed, so a scan that half-failed does not pass for a clean one in CI. The
+same goes for a scan that is stopped, with Ctrl+C or SIGTERM.
 
 ### 6. Measure where the time went
 

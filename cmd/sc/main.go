@@ -53,12 +53,10 @@ func rootCommand() *cobra.Command {
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
 
-			if err := agent.Listen(agent.Options{
-				ShutdownCleanup: true,
-			}); err != nil {
+			exitOnSignals(cmd.CommandPath() == "sc server")
+			if err := agent.Listen(agent.Options{}); err != nil {
 				panic(err)
 			}
-
 		},
 	}
 
