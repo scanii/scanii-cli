@@ -3,9 +3,12 @@ package authtoken
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/testutil"
 )
@@ -128,4 +131,29 @@ func TestDeleteRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIncompleteTokenResponses(t *testing.T) {
+	for _, body := range []string{``, `null`, `{}`, `{"id":""}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				w.WriteHeader(http.StatusCreated)
+			}
+			_, _ = w.Write([]byte(body))
+		}))
+		p := profile.Profile{Endpoint: strings.TrimPrefix(srv.URL, "http://"), Credentials: "key:secret"}
+		c, err := p.Client()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token, err := callCreateAuthToken(t.Context(), c, 60); err == nil {
+			t.Errorf("create with body %q: got %+v, want an error", body, token)
+		}
+		if token, err := callRetrieveAuthToken(t.Context(), c, "abc"); err == nil {
+			t.Errorf("retrieve with body %q: got %+v, want an error", body, token)
+		}
+		srv.Close()
+	}
+	id := "partial"
+	printToken(&client.AuthToken{ID: &id}) // the dates are optional, and must not crash it
 }

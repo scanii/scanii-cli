@@ -28,6 +28,8 @@ These commands used to exit 0 and now exit non-zero, so check any script that re
 - `sc profile create` without a name creates the `default` profile, as the README and the "no default profile configured" message say (#118).
 - A mistyped subcommand prints an error with the closest command and exits non-zero, instead of printing the help page and exiting 0 (#118).
 - `sc auth-token delete` prints an error and exits non-zero when the API refuses, for example because the ID is wrong. Before, it said that the token was deleted while it could still be in use (#118).
+- `sc auth-token create` and `sc auth-token retrieve` report a response without a token as an error instead of crashing (#118).
+- An ID is escaped before it goes into a request, and a request that changes something is never repeated somewhere else because of a redirect. An ID such as `../../files/ID` could make `sc auth-token delete` delete a scan result and say that a token was deleted (#118).
 - `sc files delete` with an unknown ID prints only the error. The log line above it needs `-v` (#118).
 - Informational lines use the terminal's own text color instead of white, which can't be read on a light background (#118).
 

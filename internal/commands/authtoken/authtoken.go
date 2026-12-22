@@ -2,6 +2,7 @@ package authtoken
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -113,6 +114,14 @@ func callDeleteAuthToken(ctx context.Context, c *client.Client, id string) error
 	return nil
 }
 
+// checkToken guards against a response that claims success without a token.
+func checkToken(token *client.AuthToken) (*client.AuthToken, error) {
+	if token == nil || token.ID == nil || *token.ID == "" {
+		return nil, errors.New("the API did not return a token")
+	}
+	return token, nil
+}
+
 func callRetrieveAuthToken(ctx context.Context, c *client.Client, s string) (*client.AuthToken, error) {
 	result, err := c.RetrieveToken(ctx, s)
 	if err != nil {
@@ -123,7 +132,7 @@ func callRetrieveAuthToken(ctx context.Context, c *client.Client, s string) (*cl
 		return nil, fmt.Errorf("failed to retrieve token: %d", result.StatusCode)
 	}
 
-	return result.Token, nil
+	return checkToken(result.Token)
 }
 
 func callCreateAuthToken(ctx context.Context, c *client.Client, timeoutInSeconds int) (*client.AuthToken, error) {
@@ -138,11 +147,15 @@ func callCreateAuthToken(ctx context.Context, c *client.Client, timeoutInSeconds
 		return nil, fmt.Errorf("failed to create token: %d", result.StatusCode)
 	}
 
-	return result.Token, nil
+	return checkToken(result.Token)
 }
 
 func printToken(token *client.AuthToken) {
 	terminal.KeyValue("id:", *token.ID)
-	terminal.KeyValue("created:", terminal.FormatTime(*token.CreationDate))
-	terminal.KeyValue("expires:", terminal.FormatTime(*token.ExpirationDate))
+	if token.CreationDate != nil {
+		terminal.KeyValue("created:", terminal.FormatTime(*token.CreationDate))
+	}
+	if token.ExpirationDate != nil {
+		terminal.KeyValue("expires:", terminal.FormatTime(*token.ExpirationDate))
+	}
 }
