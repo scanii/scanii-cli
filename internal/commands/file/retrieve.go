@@ -36,11 +36,14 @@ func retrieveCommand(ctx context.Context, profileName *string, perf *bool) *cobr
 			// with --wait this covers every poll, so the summary reports the mean
 			start := time.Now()
 			timings := &perfReport{}
-			_, err = callFileRetrieve(ctx, c, args[0], wait, timings)
+			result, err := callFileRetrieve(ctx, c, args[0], wait, timings)
 			if *perf {
 				timings.print(time.Since(start))
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			return result.err
 		},
 	}
 
@@ -78,40 +81,22 @@ func callFileRetrieve(ctx context.Context, c *client.Client, s string, wait int,
 		timings.addResponse(&resp.Response)
 
 		if resp.StatusCode != http.StatusOK {
-			if wait == 0 {
+			// a refused key will not be accepted on the next poll either
+			if wait == 0 || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				return nil, fmt.Errorf("error retrieving file with id %s, status code %d", s, resp.StatusCode)
 			}
 			// continue polling if wait > 0 and we got a non-200 response
 		} else {
-			pr := resp.Result
+			result := resultRecord{}
+			result.fill(resp.Result)
 
-			result := resultRecord{
-				id: *pr.ID,
-			}
-			if pr.Metadata != nil {
-				result.metadata = *pr.Metadata
-			}
-			if pr.ContentType != nil {
-				result.contentType = *pr.ContentType
-			}
-			if pr.Checksum != nil {
-				result.checksum = *pr.Checksum
-			}
-			if pr.Findings != nil {
-				result.findings = *pr.Findings
-			}
-			if pr.ContentLength != nil {
-				result.contentLength = uint64(*pr.ContentLength)
-			}
-			if pr.CreationDate != nil {
-				result.creationDate = *pr.CreationDate
-			}
-			if pr.Error != nil {
-				result.err = fmt.Errorf("error retrieving file with id %s: %s", s, *pr.Error)
+			// the caller reports the error, which is all there is to show
+			if result.err != nil {
+				result.err = fmt.Errorf("error retrieving file with id %s: %w", s, result.err)
+				return &result, nil
 			}
 
-			// If result has a checksum, processing is complete
-			if result.checksum != "" || result.err != nil {
+			if !result.pending {
 				if spinner != nil {
 					spinner.Stop()
 				}
@@ -122,7 +107,6 @@ func callFileRetrieve(ctx context.Context, c *client.Client, s string, wait int,
 
 			// Processing not complete yet — if not waiting, return what we have
 			if wait == 0 {
-				result.pending = true
 				printFileResult(&result)
 				return &result, nil
 			}

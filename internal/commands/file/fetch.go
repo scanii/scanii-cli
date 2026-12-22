@@ -53,9 +53,15 @@ func fetchCommand(ctx context.Context, profileName, metadata *string, perf *bool
 				return err
 			}
 
+			fmt.Println()
+			terminal.Info("Retrieve the result with: " + retrieveHint(*profileName, result.id))
+
 			if wait > 0 {
-				_, err = callFileRetrieve(ctx, c, result.id, wait, timings)
-				return err
+				retrieved, err := callFileRetrieve(ctx, c, result.id, wait, timings)
+				if err != nil {
+					return err
+				}
+				return retrieved.err
 			}
 			return nil
 		},
@@ -104,6 +110,9 @@ func callFilesFetch(ctx context.Context, c *client.Client, location, callback, m
 		return nil, fmt.Errorf("error: unexpected status code %d", result.StatusCode)
 	}
 
+	if result.Pending == nil || result.Pending.ID == nil || *result.Pending.ID == "" {
+		return nil, errNoID
+	}
 	id := *result.Pending.ID
 	terminal.Success(fmt.Sprintf("Request accepted with id %s in %s", id, terminal.FormatDuration(time.Since(startTime))))
 	terminal.KeyValue("id:", id)
@@ -111,8 +120,6 @@ func callFilesFetch(ctx context.Context, c *client.Client, location, callback, m
 		terminal.KeyValue("callback:", callback)
 	}
 	terminal.KeyValue("location:", result.Header.Get("Location"))
-	fmt.Println()
-	terminal.Info(fmt.Sprintf("Retrieve the result with: sc files retrieve %s", id))
 
 	return &resultRecord{
 		id:       id,
@@ -169,27 +176,8 @@ func runLocationProcess(ctx context.Context, c *client.Client, location, callbac
 		return nil, fmt.Errorf("error: unexpected status code %d", result.StatusCode)
 	}
 
-	pr := result.Result
 	r := resultRecord{}
-	r.id = *pr.ID
-	if pr.ContentType != nil {
-		r.contentType = *pr.ContentType
-	}
-	if pr.Checksum != nil {
-		r.checksum = *pr.Checksum
-	}
-	if pr.Findings != nil {
-		r.findings = *pr.Findings
-	}
-	if pr.ContentLength != nil {
-		r.contentLength = uint64(*pr.ContentLength)
-	}
-	if pr.CreationDate != nil {
-		r.creationDate = *pr.CreationDate
-	}
-	if pr.Metadata != nil {
-		r.metadata = *pr.Metadata
-	}
+	r.fill(result.Result)
 
 	printFileResult(&r)
 	return &r, nil

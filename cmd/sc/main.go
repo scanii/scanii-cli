@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime/debug"
+	"strings"
 )
 
 var (
@@ -94,6 +95,11 @@ func rootCommand() *cobra.Command {
 	rootCmd.InitDefaultHelpCmd()
 	rootCmd.InitDefaultCompletionCmd()
 	rejectUnknownSubcommands(rootCmd)
+
+	// that made the groups runnable in cobra's eyes, but "sc files [flags]" on its
+	// own still does nothing, so keep it out of the usage
+	rootCmd.SetUsageTemplate(strings.Replace(rootCmd.UsageTemplate(),
+		"{{if .Runnable}}", "{{if and .Runnable (not .HasSubCommands)}}", 1))
 
 	return rootCmd
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/uvasoftware/scanii-cli/internal/testutil"
@@ -175,10 +177,13 @@ func TestUnknownSubcommandFails(t *testing.T) {
 
 func TestCommandGroupsStillPrintHelp(t *testing.T) {
 	c := newCLI(t)
-	for _, args := range [][]string{{}, {"files"}, {"files", "--help"}, {"profile"}, {"auth-token"}, {"completion"}} {
+	for _, args := range [][]string{{}, {"files"}, {"files", "help"}, {"files", "--help"}, {"profile"}, {"auth-token"}, {"completion"}} {
 		r := c.run(t, args...)
 		r.mustSucceed(t)
 		contains(t, r.stdout, "Available Commands:")
+		if regexp.MustCompile(`(?m)^  sc.* \[flags\]$`).MatchString(r.stdout) {
+			t.Errorf("sc %s offers a usage that does nothing:\n%s", strings.Join(args, " "), r.stdout)
+		}
 	}
 
 	// a bad flag with no subcommand is still a flag error
@@ -281,6 +286,32 @@ func TestAsyncOnlySaysSubmitted(t *testing.T) {
 	contains(t, r.stdout, "content.malicious.local-test-file")
 }
 
+// an archive is one path but several files, each with its own result
+func TestAsyncArchiveListsEveryID(t *testing.T) {
+	c := newCLI(t)
+	c.createProfile(t, "", testutil.StartServer().Endpoint, "key:secret")
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, name := range []string{"one.txt", "two.txt"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive := writeFile(t, filepath.Join(c.home, "a.zip"), buf.String())
+
+	r := c.run(t, "files", "async", "--archive-password", "x", archive)
+	r.mustSucceed(t)
+	contains(t, r.stdout, "## Submitted files", "a.zip!one.txt", "a.zip!two.txt", "sc files retrieve ID")
+}
+
 func TestAsyncReportsFailures(t *testing.T) {
 	c := newCLI(t)
 	c.createProfile(t, "", api(t, answer(http.StatusRequestEntityTooLarge, map[string]string{"error": "File is too large"})), "key:secret")
@@ -290,22 +321,79 @@ func TestAsyncReportsFailures(t *testing.T) {
 	lacks(t, r.stdout+r.stderr, "finding", "files retrieve")
 }
 
-func TestRetrievePendingResultIsNotClean(t *testing.T) {
-	c := newCLI(t)
-	c.createProfile(t, "", api(t, answer(http.StatusOK, map[string]string{"id": "abc"})), "key:secret")
-	r := c.run(t, "files", "retrieve", "abc")
-	r.mustSucceed(t)
-	contains(t, r.stdout, "waiting for the scan to finish")
-	lacks(t, r.stdout, "finding")
+// Whatever is missing from a response that claims success, the file must not
+// come out as clean, and sc must not crash.
+func TestIncompleteResponsesAreNeverClean(t *testing.T) {
+	const pending = "waiting for the scan to finish"
+	noScan := "did not return a scan result"
+	noID := "did not return an id"
+	tests := []struct {
+		name     string
+		command  string
+		status   int
+		body     string
+		wantFail bool
+		want     string
+	}{
+		{"process, only an id", "process", 201, `{"id":"abc"}`, true, noScan},
+		{"process, null findings", "process", 201, `{"id":"abc","checksum":"1","findings":null,"error":""}`, true, noScan},
+		{"process, no checksum", "process", 201, `{"id":"abc","findings":[]}`, true, noScan},
+		{"process, an error", "process", 201, `{"id":"abc","error":"could not scan it"}`, true, "could not scan it"},
+		{"process, no id", "process", 201, `{}`, true, noID},
+		{"process, no body", "process", 201, ``, true, noID},
+		{"async, no id", "async", 202, `{}`, true, noID},
+		{"async, empty id", "async", 202, `{"id":""}`, true, noID},
+		{"async, no body", "async", 202, ``, true, noID},
+		{"retrieve, still running", "retrieve", 200, `{"id":"abc"}`, false, pending},
+		{"retrieve, null findings", "retrieve", 200, `{"id":"abc","checksum":"1","findings":null}`, false, pending},
+		{"retrieve, an error", "retrieve", 200, `{"id":"abc","error":"could not scan it"}`, true, "could not scan it"},
+		{"retrieve, no id", "retrieve", 200, `{}`, true, noID},
+		{"retrieve, no body", "retrieve", 200, ``, true, noID},
+		{"fetch, no id", "fetch", 202, `{}`, true, noID},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCLI(t)
+			c.createProfile(t, "", api(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}), "key:secret")
+
+			r := c.run(t, "files", tc.command, writeFile(t, filepath.Join(c.home, "a.txt"), "hello"))
+			if tc.command == "retrieve" {
+				r = c.run(t, "files", "retrieve", "abc")
+			}
+			if (r.code != 0) != tc.wantFail {
+				t.Errorf("exit code %d, want a failure: %t", r.code, tc.wantFail)
+			}
+			contains(t, r.stdout+r.stderr, tc.want)
+			lacks(t, r.stdout+r.stderr, "findings:       none", "panic", "result found")
+		})
+	}
 }
 
-func TestResultWithAnErrorIsNotClean(t *testing.T) {
+func TestRetrieveWaitStopsWhenTheKeyIsRefused(t *testing.T) {
 	c := newCLI(t)
-	c.createProfile(t, "", api(t, answer(http.StatusCreated, map[string]string{"id": "abc", "error": "could not scan it"})), "key:secret")
-	r := c.run(t, "files", "process", writeFile(t, filepath.Join(c.home, "a.txt"), "hello"))
+	var requests atomic.Int32
+	c.createProfile(t, "", api(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}), "key:secret")
+	r := c.run(t, "files", "retrieve", "--wait", "5", "abc")
 	r.mustFail(t)
-	contains(t, r.stdout, "could not scan it", "unable to process: 1")
-	lacks(t, r.stdout, "findings:       none")
+	contains(t, r.stderr, "401")
+	if n := requests.Load(); n != 1 {
+		t.Errorf("%d requests, want 1", n)
+	}
+}
+
+func TestFetchHintKeepsTheProfile(t *testing.T) {
+	c := newCLI(t)
+	endpoint := testutil.StartServer().Endpoint
+	c.createProfile(t, "staging", endpoint, "key:secret")
+	r := c.run(t, "-p", "staging", "files", "fetch", "http://"+endpoint+"/static/samples/malware")
+	r.mustSucceed(t)
+	contains(t, r.stdout, "sc -p staging files retrieve ")
 }
 
 func TestDeleteUnknownIDPrintsOnlyTheError(t *testing.T) {

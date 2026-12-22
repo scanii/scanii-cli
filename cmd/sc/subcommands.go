@@ -23,7 +23,7 @@ func rejectUnknownSubcommands(cmd *cobra.Command) {
 	// that can run. RunE is never reached: Args always returns an error, and
 	// ErrHelp is the one cobra answers with the help page and exit code 0.
 	cmd.Args = func(c *cobra.Command, args []string) error {
-		if len(args) == 0 {
+		if len(args) == 0 || args[0] == "help" {
 			return pflag.ErrHelp
 		}
 		return unknownSubcommand(c, args[0])

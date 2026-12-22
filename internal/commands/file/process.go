@@ -310,7 +310,7 @@ func process(
 		}
 		if result.pending {
 			reportMu.Lock()
-			submitted = append(submitted, result)
+			submitted = append(submitted, resultRecord{id: result.id, path: result.path})
 			reportMu.Unlock()
 		}
 		if isDirectory {
@@ -386,14 +386,15 @@ func process(
 }
 
 // printSubmitted says how to get the results of an async run, which are not
-// ready yet. A directory run has not shown the id of any file, so it lists them.
-func printSubmitted(submitted []resultRecord, profileName string, isDirectory bool) {
+// ready yet. listAll lists the id of every file, for a directory run, which has
+// not shown any; an archive holds several files too, so it gets the list as well.
+func printSubmitted(submitted []resultRecord, profileName string, listAll bool) {
 	if len(submitted) == 0 {
 		return
 	}
 
 	id := submitted[0].id
-	if isDirectory {
+	if len(submitted) > 1 || listAll {
 		slices.SortFunc(submitted, func(a, b resultRecord) int { return cmp.Compare(a.path, b.path) })
 		rows := make([][]string, 0, len(submitted))
 		for i := range submitted {

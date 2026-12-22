@@ -42,6 +42,48 @@ func (r *resultRecord) recordRequest(resp *client.Response) {
 	slog.Debug("processed file", "path", r.path, "status", resp.StatusCode, "request_id", r.requestID)
 }
 
+// errNoID is a response that claims success without the id of the file, which
+// leaves no way to ask for its result.
+var errNoID = errors.New("the API did not return an id for this file")
+
+// fill copies what the API returned for a file into the record. A result only
+// counts as scanned with both a checksum and a list of findings, an empty one
+// when there is nothing to report: anything less is left pending, so that a
+// missing field is never read as a clean file.
+func (r *resultRecord) fill(pr *client.ProcessingResponse) {
+	if pr == nil || pr.ID == nil || *pr.ID == "" {
+		r.err = errNoID
+		if pr != nil && pr.Error != nil && *pr.Error != "" {
+			r.err = errors.New(*pr.Error)
+		}
+		return
+	}
+	r.id = *pr.ID
+	if pr.ContentType != nil {
+		r.contentType = *pr.ContentType
+	}
+	if pr.Checksum != nil {
+		r.checksum = *pr.Checksum
+	}
+	if pr.Findings != nil {
+		r.findings = *pr.Findings
+	}
+	if pr.ContentLength != nil {
+		r.contentLength = uint64(*pr.ContentLength)
+	}
+	if pr.CreationDate != nil {
+		r.creationDate = *pr.CreationDate
+	}
+	if pr.Metadata != nil {
+		r.metadata = *pr.Metadata
+	}
+	if pr.Error != nil && *pr.Error != "" {
+		r.err = errors.New(*pr.Error)
+		return
+	}
+	r.pending = r.checksum == "" || pr.Findings == nil
+}
+
 // apiError builds an error from a non-success API response, preferring the
 // message the API returned over the bare status code — "status 413: File is too
 // large" tells the caller what to do about it, "status code 413" does not. The

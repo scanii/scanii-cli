@@ -6,7 +6,8 @@ These commands used to exit 0 and now exit non-zero, so check any script that re
 
 - `sc ping`, when the API doesn't answer with a 200, for example because it refuses the key.
 - A mistyped subcommand, such as `sc files proces`.
-- `sc files process`, when the API answers with an error in place of a result.
+- `sc files process`, when the API answers without a complete scan result.
+- `sc files retrieve` and `sc files fetch --wait`, when the file could not be scanned.
 
 ### Changed
 
@@ -17,7 +18,11 @@ These commands used to exit 0 and now exit non-zero, so check any script that re
 
 - `sc files async` no longer prints "findings: none" or counts files as analyzed before they are scanned. It says the file was submitted and how to get the result, and with a directory it lists the ID of every file (#118).
 - `sc files retrieve` says that a scan is still running instead of printing "findings: none" (#118).
-- `sc files process` reports a result that carries an error as a failure instead of printing "findings: none" (#118).
+- `sc files process` reports a result that carries an error, or that has no checksum or no findings list, as a failure instead of printing "findings: none" (#118).
+- `sc files retrieve` and `sc files fetch --wait` fail when the file could not be scanned, instead of printing "Result found" and exiting 0 (#118).
+- `sc files` commands report a response without an ID as an error instead of crashing (#118).
+- `--wait` stops at once when the API refuses the key, instead of asking again until it times out (#118).
+- `sc files fetch` suggests a `retrieve` command that keeps the `--profile` in use (#118).
 - `sc ping` prints an error and exits non-zero when the API refuses the key or answers with any other error, instead of "Ping successful" (#118).
 - `sc profile create` without a name creates the `default` profile, as the README and the "no default profile configured" message say (#118).
 - A mistyped subcommand prints an error with the closest command and exits non-zero, instead of printing the help page and exiting 0 (#118).
