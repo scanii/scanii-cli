@@ -110,7 +110,7 @@ func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int
 			}
 		// a refused key will not be accepted on the next poll either
 		case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, wait <= 0 && !notFound:
-			return nil, statusError(&resp.Response, nil, profileName)
+			return nil, statusError(&resp.Response, profileName)
 		case wait <= 0:
 			return nil, terminal.NewMessage("there's no result for this ID yet. If you just sent the file, wait for it with:").
 				Line(2, terminal.Command(waitHint(profileName, id))).
@@ -125,7 +125,7 @@ func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int
 			case notFound:
 				m.Line(0).Line(0, "If you sent it a while ago, check the ID and that you're using the same region.")
 			case resp.StatusCode != http.StatusOK:
-				m.Line(0).Line(0, "The last answer was: ", statusError(&resp.Response, nil, profileName))
+				m.Line(0).Line(0, "The last answer was: ", statusError(&resp.Response, profileName))
 			}
 			return nil, m
 		}

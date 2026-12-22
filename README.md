@@ -302,6 +302,18 @@ separately.
 `sc files process` and `sc files async` exit non-zero if any file could not be
 processed, so a scan that half-failed does not pass for a clean one in CI.
 
+When the account runs out of credits, both stop instead of sending the rest of a folder. They wait for
+the files on their way, say how many were scanned and how many were not, and exit non-zero:
+
+```
+Error: this account is out of credits, so sc stopped. 7 of 60 files were scanned.
+
+   7  no findings
+  53  not scanned
+
+An account owner can change the plan in Billing on https://www.scanii.com.
+```
+
 ### Encrypted ZIP archives
 
 Malware collections ship each sample in a ZIP encrypted with a well-known password such as
@@ -388,16 +400,16 @@ add up to `Total`:
 | `DNS` | Resolving the endpoint's host name |
 | `TCP connect` | Opening the socket |
 | `TLS handshake` | Negotiating TLS |
-| `Request transfer` | Sending the request — for a scan, the upload |
-| `Server processing` | Last request byte out to first response byte back — the API's work *plus* the round trip carrying the question and the answer |
+| `Request transfer` | Sending the request. For a scan, that is the upload |
+| `Server processing` | Last request byte out to first response byte back: the API's work *plus* the round trip carrying the question and the answer |
 | `Response transfer` | First response byte to the last byte of the body |
 | `Total` | The whole exchange |
-| `Client overhead` | The rest of the run — reading and hashing the file, building the request, printing the result |
+| `Client overhead` | The rest of the run: reading and hashing the file, building the request, printing the result |
 
 `Server processing` is measured from this end, so it cannot separate the API's
 work from the round trip it takes to ask and be answered; against a distant
 endpoint it reads higher than what the server reports for the same request, by
-about one round trip. It is the floor for a scan — `Client overhead` and the
+about one round trip. It is the floor for a scan: `Client overhead` and the
 three connection phases are the parts a caller can do something about.
 
 A phase that did not happen reads `n/a`: a pooled connection resolves no name

@@ -7,6 +7,7 @@
 - The text output changed, so scripts that read the text `sc` prints have to be updated. There is no stable format for scripts yet: JSON output is planned in #112. Until then, rely on exit codes only (#119).
 - New output for scan results: each starts with `FINDINGS`, `NO FINDINGS` or `FAILED`. Scanning a folder lists only the files with findings or failures, then the counts. The creation date and metadata are no longer shown after `sc files process`, only by `sc files retrieve` and `sc files fetch --wait` (#119).
 - `sc profile create` asks for the key without showing it, and for the region from a list to pick from with the arrow keys. It checks that they work before saving them, and saves nothing if they don't. It needs a terminal: anywhere else, use `--endpoint` and `--credentials`, which save without checking, as before (#119).
+- `sc files process` and `sc files async` stop when the account runs out of credits, instead of uploading the rest of the folder for the API to refuse. They wait for the files on their way, then say how many were scanned and how many were not (#119).
 - `sc files retrieve` with an ID that has no result yet says how to wait for it (#119).
 - Help is grouped by task. Errors say what to do next, start with `Error:` and no longer print the list of flags (#119).
 - New output for every other command. `sc server` keeps its name, and is described as an emulator (#119).
@@ -37,6 +38,8 @@
 - `sc auth-token create` and `sc auth-token retrieve` report a response without a token as an error instead of crashing (#118).
 - `sc files delete` with an unknown ID prints only the error. The log line above it needs `-v` (#118).
 - Informational lines use the terminal's own text color instead of white, which can't be read on a light background (#118).
+- A file that the API refuses before the upload ends shows the API's reason, instead of an error about a closed pipe (#119).
+- `sc ping`, `sc account` and `sc files retrieve` show why the API refused a request, for example because the key is inactive (#119).
 
 ### Security
 

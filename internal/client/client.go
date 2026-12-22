@@ -71,6 +71,16 @@ type Response struct {
 	// Timings is the wall-clock breakdown of the exchange that produced this
 	// response.
 	Timings Timings
+	// Reason is why the API refused the request, in its own words, or empty when
+	// it did not say.
+	Reason string
+}
+
+// OutOfCredits reports whether the API refused the request because the account
+// has no credits left. An inactive key gets the same status, so only the text
+// tells them apart.
+func (r *Response) OutOfCredits() bool {
+	return r.StatusCode == http.StatusForbidden && strings.Contains(strings.ToLower(r.Reason), "out of credits")
 }
 
 // RequestID returns the API's identifier for the request, or an empty string if
@@ -203,6 +213,12 @@ func (c *Client) do(ctx context.Context, method, path, contentType string, body 
 	r := &Response{StatusCode: resp.StatusCode, Header: resp.Header, Timings: t.result()}
 	if readErr != nil {
 		return r, nil, fmt.Errorf("reading response body: %w", readErr)
+	}
+	if r.StatusCode >= http.StatusBadRequest {
+		var er ErrorResponse
+		if json.Unmarshal(data, &er) == nil && er.Error != nil {
+			r.Reason = *er.Error
+		}
 	}
 	return r, data, nil
 }

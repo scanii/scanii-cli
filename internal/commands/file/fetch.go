@@ -107,7 +107,7 @@ func callFilesFetch(ctx context.Context, c *client.Client, location, callback, m
 	timings.addResponse(&result.Response)
 
 	if result.StatusCode != http.StatusAccepted {
-		return nil, statusError(&result.Response, result.Error, profileName)
+		return nil, statusError(&result.Response, profileName)
 	}
 	if result.Pending == nil || result.Pending.ID == nil || *result.Pending.ID == "" {
 		return nil, errNoID

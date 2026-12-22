@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
@@ -25,6 +26,10 @@ func printScan(r *scanReport, perf bool) {
 	terminal.Print()
 
 	switch {
+	case r.outOfCredits:
+		printOutOfCredits(r)
+		printPerf()
+		return
 	case r.skipped != "":
 		terminal.Print(terminal.Clean(r.path), " is ", r.skipped, ", so it wasn't sent.")
 		return
@@ -54,13 +59,7 @@ func printScan(r *scanReport, perf bool) {
 		return
 	}
 
-	for i := range r.withFindings {
-		f := &r.withFindings[i]
-		printFindings(f, terminal.Faint("ID "+terminal.Clean(f.id)))
-		terminal.Print()
-	}
-	printFailed(r.failed)
-
+	printListed(r)
 	terminal.Print(fmt.Sprintf("%s in %s (%s)", terminal.Plural(r.files(), "file"), terminal.FormatDuration(r.elapsed), terminal.FormatBytes(r.bytes)))
 	printCounts([]count{
 		{uint64(len(r.withFindings)), "with findings"},
@@ -69,6 +68,56 @@ func printScan(r *scanReport, perf bool) {
 		{r.emptyFiles, "empty, not scanned"},
 	})
 	printPerf()
+}
+
+// printListed shows the files of a folder that are worth a look.
+func printListed(r *scanReport) {
+	for i := range r.withFindings {
+		f := &r.withFindings[i]
+		printFindings(f, terminal.Faint("ID "+terminal.Clean(f.id)))
+		terminal.Print()
+	}
+	printFailed(r.failed)
+}
+
+// printOutOfCredits shows a run that ended early because the account has no
+// credits left, along with everything that was done before that.
+func printOutOfCredits(r *scanReport) {
+	verb := "scanned"
+	if r.async {
+		verb = "sent"
+	}
+	total := r.files() + r.notSent
+	if !r.folder && total == 1 {
+		terminal.Error(terminal.NewMessage(errOutOfCredits, ", so sc stopped. The file wasn't ", verb, "."))
+		terminal.Print()
+		terminal.Print(profile.BillingHint)
+		return
+	}
+
+	printListed(r)
+	done := uint64(len(r.withFindings)+len(r.sent)) + r.cleanCount
+	were := "were"
+	if done == 1 {
+		were = "was"
+	}
+	terminal.Error(terminal.NewMessage(errOutOfCredits, ", so sc stopped. ",
+		terminal.FormatNumber(int64(done)), " of ", terminal.Plural(total, "file"), " ", were, " ", verb, ".")) // #nosec G115 -- a count of files
+	terminal.Print()
+	printCounts([]count{
+		{uint64(len(r.withFindings)), "with findings"},
+		{uint64(len(r.failed)), "failed"},
+		{r.cleanCount, "no findings"},
+		{uint64(len(r.sent)), "sent"},
+		{r.notSent, "not " + verb},
+		{r.emptyFiles, "empty, not " + verb},
+	})
+	terminal.Print()
+	if len(r.sent) > 0 {
+		printSentIDs(r)
+		terminal.Print()
+	}
+	terminal.Print(profile.BillingHint)
 }
 
 // printResult shows everything about one scanned file. A stored result, which can
@@ -190,6 +239,11 @@ func printSent(r *scanReport) {
 	}
 
 	terminal.Print()
+	printSentIDs(r)
+}
+
+// printSentIDs lists the files on their way, and how to get their results.
+func printSentIDs(r *scanReport) {
 	for i := range r.sent {
 		terminal.Print("  ", terminal.Clean(r.sent[i].id), "  ", terminal.Clean(r.sent[i].path))
 	}

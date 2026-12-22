@@ -67,7 +67,7 @@ func callFileTrace(ctx context.Context, c *client.Client, id, profileName string
 		return nil, terminal.NewMessage("there's no trace for this ID. Check the ID and that you're using the same region.")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, statusError(&resp.Response, resp.Error, profileName)
+		return nil, statusError(&resp.Response, profileName)
 	}
 
 	tr := resp.Trace

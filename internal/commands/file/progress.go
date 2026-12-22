@@ -65,7 +65,7 @@ func (t *progressTracker) status(filesDone, withFindings, failed uint64) (status
 	if !t.isDirectory {
 		return "", ""
 	}
-	status = fmt.Sprintf("%s of %s", terminal.FormatNumber(int64(filesDone)), terminal.Plural(t.filesTotal+t.extraFiles.Load(), "file")) // #nosec G115 -- file counts, nowhere near MaxInt64
+	status = fmt.Sprintf("%s of %s", terminal.FormatNumber(int64(filesDone)), terminal.Plural(t.files(), "file")) // #nosec G115 -- file counts, nowhere near MaxInt64
 	var parts []string
 	if withFindings > 0 {
 		parts = append(parts, terminal.FormatNumber(int64(withFindings))+" with findings") // #nosec G115 -- a file count
@@ -94,6 +94,11 @@ func (t *progressTracker) addBytes(n uint64) {
 // addFiles grows the file total by the files an archive turned out to hold.
 func (t *progressTracker) addFiles(n uint64) {
 	t.extraFiles.Add(n)
+}
+
+// files is how many there are to send, as far as known.
+func (t *progressTracker) files() uint64 {
+	return t.filesTotal + t.extraFiles.Load()
 }
 
 // fileDone updates the counts shown alongside the bar in directory mode.

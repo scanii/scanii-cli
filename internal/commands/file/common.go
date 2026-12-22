@@ -44,6 +44,10 @@ func (r *resultRecord) recordRequest(resp *client.Response) {
 // leaves no way to ask for its result.
 var errNoID = errors.New("the API did not return an ID for this file")
 
+// errOutOfCredits is the API refusing a file because the account has no credits
+// left, which every file after it would get too.
+var errOutOfCredits = errors.New("this account is out of credits")
+
 // fill copies what the API returned for a file into the record. A result only
 // counts as scanned with both a checksum and a list of findings, an empty one
 // when there is nothing to report: anything less is left pending, so that a
@@ -135,11 +139,11 @@ func retrieveHint(profileName, id string) string {
 	return profile.CommandFor(profileName, "files retrieve "+id)
 }
 
-// statusError explains an answer with an unexpected status, and says how to fix
-// a refused key.
-func statusError(resp *client.Response, apiErr *client.ErrorResponse, profileName string) error {
-	if resp.StatusCode == http.StatusUnauthorized {
+// statusError explains an answer with an unexpected status, and says what to do
+// about a refused key or an account without credits.
+func statusError(resp *client.Response, profileName string) error {
+	if resp.StatusCode == http.StatusUnauthorized || resp.OutOfCredits() {
 		return profile.CheckStatus(resp, http.StatusOK, profileName)
 	}
-	return apiError(resp.StatusCode, resp.Header, apiErr)
+	return apiError(resp.StatusCode, resp.Header, &client.ErrorResponse{Error: &resp.Reason})
 }

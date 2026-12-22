@@ -97,7 +97,7 @@ func deleteTraceCommand(ctx context.Context, profileName *string, perf *bool) *c
 				return profile2.Unreachable(err)
 			}
 			if resp.StatusCode != http.StatusNoContent {
-				return statusError(&resp.Response, nil, *profileName)
+				return statusError(&resp.Response, *profileName)
 			}
 			terminal.Success(fmt.Sprintf("Processing trace %s deleted", terminal.Clean(args[0])))
 			return nil

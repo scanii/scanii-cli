@@ -193,9 +193,14 @@ type scanReport struct {
 	cleanCount uint64
 
 	emptyFiles uint64
-	bytes      uint64
-	elapsed    time.Duration
-	timings    *perfReport
+	// outOfCredits is set when the API stopped accepting files because the
+	// account has no credits left, and notSent is how many that left out
+	outOfCredits bool
+	notSent      uint64
+
+	bytes   uint64
+	elapsed time.Duration
+	timings *perfReport
 	// walkErr is a walk that gave up part way through and left files unvisited,
 	// which is a failure of the run rather than of any one file
 	walkErr error
@@ -211,7 +216,7 @@ func (r *scanReport) err() error {
 	switch {
 	case r.walkErr != nil:
 		return terminal.NewMessage("stopped reading ", r.path, ", so some files were never sent: ", r.walkErr)
-	case len(r.failed) > 0:
+	case len(r.failed) > 0, r.outOfCredits:
 		return terminal.ErrShown
 	default:
 		return nil
@@ -295,14 +300,19 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	// stands for as many files as it holds. The bytes of the entries are not
 	// counted, they are only known once decrypted.
 	fileChannel := make(chan workItem)
-	feed := newFeeder(ctx, opts.archive, fileChannel)
+	// there is no use in reading files that will not be sent
+	feedCtx, stopFeeding := context.WithCancel(ctx)
+	defer stopFeeding()
+	feed := newFeeder(feedCtx, opts.archive, fileChannel)
 	feed.onExtraItem = func() { tracker.addFiles(1) }
 	feed.onArchiveRead = tracker.addBytes
 	go func() {
 		// closing the channel is what lets the reader below see walkErr
 		defer close(fileChannel)
 		_, report.walkErr = fsWalker(path, opts.ignoreHidden, func(filePath string, fi os.FileInfo) {
-			feed.feed(filePath, fi.Size())
+			if feedCtx.Err() == nil {
+				feed.feed(filePath, fi.Size())
+			}
 		})
 	}()
 
@@ -327,6 +337,9 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 		mu.Lock()
 		defer mu.Unlock()
 		report.add(&result)
+		if report.outOfCredits {
+			stopFeeding()
+		}
 		tracker.fileDone(report.files(), uint64(len(report.withFindings)), uint64(len(report.failed)))
 	})
 	if err != nil {
@@ -334,6 +347,9 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	}
 	tracker.stop()
 	report.elapsed = time.Since(start)
+	if total := tracker.files(); report.outOfCredits && total > report.files() {
+		report.notSent = total - report.files()
+	}
 	report.sort()
 	return report, nil
 }
@@ -341,6 +357,8 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 // add files a result under what came of it.
 func (r *scanReport) add(result *resultRecord) {
 	switch {
+	case errors.Is(result.err, errOutOfCredits):
+		r.outOfCredits = true
 	case result.err != nil:
 		slog.Debug("failed to process file", "file", result.path, "error", result.err)
 		r.failed = append(r.failed, *result)

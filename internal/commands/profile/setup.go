@@ -105,7 +105,10 @@ func savedAs(name string) string {
 func notSaved(err error) error {
 	var refused *refusedKeyError
 	var silent *unreachableError
+	var broke *outOfCreditsError
 	switch {
+	case errors.As(err, &broke):
+		return terminal.NewMessage("this account is out of credits, so the profile wasn't saved.").Line(0).Line(0, BillingHint)
 	case errors.As(err, &refused):
 		return terminal.NewMessage("Scanii didn't accept this API key, so it wasn't saved. Check it and try again.")
 	case errors.As(err, &silent) && isThisComputer(silent.host):
@@ -137,18 +140,26 @@ func (c *Profile) Ping(ctx context.Context, name string) (time.Duration, error) 
 	return time.Since(start), CheckStatus(&result.Response, http.StatusOK, name)
 }
 
+// BillingHint is what to do about an account without credits.
+const BillingHint = "An account owner can change the plan in Billing on https://www.scanii.com."
+
 // CheckStatus turns an answer with any status but want into an error that says
 // what to do about it.
 func CheckStatus(resp *client.Response, want int, profileName string) error {
-	switch resp.StatusCode {
-	case want:
+	switch {
+	case resp.StatusCode == want:
 		return nil
-	case http.StatusUnauthorized:
+	case resp.OutOfCredits():
+		return &outOfCreditsError{terminal.NewMessage("this account is out of credits.").Line(0).Line(0, BillingHint)}
+	case resp.StatusCode == http.StatusUnauthorized:
 		return &refusedKeyError{terminal.NewMessage("Scanii didn't accept this API key. Check the key and secret, then run ", terminal.Command(CreateHint(profileName)), " to save them again.")}
 	default:
 		msg := fmt.Sprintf("Scanii answered with an error, status %d", resp.StatusCode)
 		if id := resp.RequestID(); id != "" {
 			msg += fmt.Sprintf(" (request ID %s)", id)
+		}
+		if resp.Reason != "" {
+			return terminal.NewMessage(msg, ": ", resp.Reason)
 		}
 		return terminal.NewMessage(msg, ". Try again in a moment.")
 	}
@@ -178,6 +189,12 @@ func Unreachable(err error) error {
 type refusedKeyError struct{ *terminal.Message }
 
 func (e *refusedKeyError) Unwrap() error { return e.Message }
+
+// outOfCreditsError is Scanii accepting the key and refusing the request,
+// because the account has no credits left.
+type outOfCreditsError struct{ *terminal.Message }
+
+func (e *outOfCreditsError) Unwrap() error { return e.Message }
 
 // unreachableError is a request that got no answer.
 type unreachableError struct {

@@ -6,15 +6,21 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 	"github.com/yeka/zip"
 )
@@ -694,5 +700,46 @@ func TestArchiveFlags(t *testing.T) {
 		if _, err := parse("--archive-password", "infected", "--"+name, "0"); err == nil {
 			t.Fatalf("a zero --%s should be rejected", name)
 		}
+	}
+}
+
+// Entries that were not read when the credits ran out are not counted one by
+// one: their archive stands for them.
+func TestArchiveStopsWhenOutOfCredits(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if requests.Add(1) > 2 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"Please accept our apologies but this account is out of credits"}`))
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"id":"abc"}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	entries := make([]zipEntry, 0, 50)
+	for i := range 50 {
+		entries = append(entries, zipEntry{name: fmt.Sprintf("e%02d.txt", i), content: []byte("hello"), method: zip.AES256Encryption})
+	}
+	writeZip(t, filepath.Join(dir, "a.zip"), entries...)
+	writeZip(t, filepath.Join(dir, "b.zip"), entries...)
+
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(srv.URL, "http://"), Credentials: "key:secret"}
+	report, err := scan(t.Context(), p, scanOptions{path: dir, concurrency: 1, async: true, archive: testArchiveOptions()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.outOfCredits || len(report.sent) != 2 || len(report.failed) != 0 {
+		t.Errorf("got out of credits %v, %d sent, %d failed", report.outOfCredits, len(report.sent), len(report.failed))
+	}
+	// the refused entry, at most two read ahead of it, and b.zip
+	if report.notSent < 2 || report.notSent > 4 {
+		t.Errorf("got %d not sent, want 2 to 4", report.notSent)
+	}
+	if got := requests.Load(); got != 3 {
+		t.Errorf("sent %d requests, want 3", got)
 	}
 }

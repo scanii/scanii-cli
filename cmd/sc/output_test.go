@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha1" // #nosec G505 -- what the API returns
+	"fmt"
 	"io"
 	"net/http"
 	"path"
@@ -521,5 +523,146 @@ Error: Scanii couldn't delete this token, so it may still work until it expires.
 		r = c.run(t, "auth-token", command, "abc")
 		r.mustFail(t)
 		same(t, r.stderr, "Error: there's no token with this ID. It may have expired, or been deleted already.\n")
+	}
+}
+
+// refusing answers like the API does to a key it knows but does not accept, once
+// it scanned some files.
+func refusing(t *testing.T, accepted int32, reason string) (endpoint string, requests *atomic.Int32) {
+	t.Helper()
+	requests = &atomic.Int32{}
+	return api(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) > accepted {
+			w.Header().Set("X-Scanii-Request-Id", "req_1")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"Please accept our apologies but this ` + reason + `"}`))
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.HasSuffix(r.URL.Path, "/async") {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"abc"}`))
+			return
+		}
+		_, content, _ := strings.Cut(string(body), "\r\n\r\n")
+		content, _, _ = strings.Cut(content, "\r\n")
+		findings := "[]"
+		if strings.Contains(content, "bad") {
+			findings = `["content.malicious.test"]`
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"id":"abc","checksum":"%x","findings":%s}`, sha1.Sum([]byte(content)), findings) // #nosec G401 -- what the API returns
+	}), requests
+}
+
+const billing = "\nAn account owner can change the plan in Billing on https://www.scanii.com.\n"
+
+func TestOutOfCredits(t *testing.T) {
+	const header = "sc: ENDPOINT, API key key\n"
+	for _, tc := range []struct {
+		name, args     string
+		accepted       int32
+		stdout, stderr string
+	}{
+		{"folder", "files process -c 1 uploads", 7, header + `
+FINDINGS  uploads/f00.txt
+          content.malicious.test
+          ID abc
+
+
+   1  with findings
+   6  no findings
+  53  not scanned
+   1  empty, not scanned
+` + billing, "Error: this account is out of credits, so sc stopped. 7 of 60 files were scanned.\n"},
+		{"from the start", "files process -c 1 uploads", 0, header + `
+
+  60  not scanned
+   1  empty, not scanned
+` + billing, "Error: this account is out of credits, so sc stopped. 0 of 60 files were scanned.\n"},
+		{"async folder", "files async -c 1 uploads", 1, header + `
+
+   1  sent
+  59  not sent
+   1  empty, not sent
+
+  abc  uploads/f00.txt
+
+To get one, run:
+  sc files retrieve ID
+` + billing, "Error: this account is out of credits, so sc stopped. 1 of 60 files was sent.\n"},
+		{"file", "files process uploads/f01.txt", 0, header + "\n" + billing, "Error: this account is out of credits, so sc stopped. The file wasn't scanned.\n"},
+		{"async file", "files async uploads/f01.txt", 0, header + "\n" + billing, "Error: this account is out of credits, so sc stopped. The file wasn't sent.\n"},
+		{"fetch", "files fetch https://example.com/a.pdf", 0, header, "Error: this account is out of credits.\n" + billing},
+		{"retrieve", "files retrieve --wait 5 abc", 0, header, "Error: this account is out of credits.\n" + billing},
+		{"ping", "ping", 0, header, "Error: this account is out of credits.\n" + billing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCLI(t)
+			endpoint, requests := refusing(t, tc.accepted, "account is out of credits")
+			c.createProfile(t, "", endpoint, "key:secret")
+			for i := range 60 {
+				content := "good"
+				if i == 0 {
+					content = "bad"
+				}
+				writeFile(t, filepath.Join(c.home, "uploads", fmt.Sprintf("f%02d.txt", i)), content)
+			}
+			writeFile(t, filepath.Join(c.home, "uploads", "empty.txt"), "")
+
+			r := c.run(t, strings.Fields(tc.args)...)
+			r.mustFail(t)
+			same(t, steady(r.stdout, endpoint), tc.stdout)
+			same(t, r.stderr, tc.stderr)
+			if got := requests.Load(); got != tc.accepted+1 {
+				t.Errorf("sent %d requests, want %d", got, tc.accepted+1)
+			}
+		})
+	}
+}
+
+// Whatever was on its way when the credits ran out is waited for and counted.
+func TestOutOfCreditsAddsUp(t *testing.T) {
+	c := newCLI(t)
+	endpoint, requests := refusing(t, 20, "account is out of credits")
+	c.createProfile(t, "", endpoint, "key:secret")
+	for i := range 200 {
+		writeFile(t, filepath.Join(c.home, "uploads", fmt.Sprintf("f%03d.txt", i)), "good")
+	}
+	r := c.run(t, "files", "process", "-c", "8", "uploads")
+	r.mustFail(t)
+	same(t, r.stderr, "Error: this account is out of credits, so sc stopped. 20 of 200 files were scanned.\n")
+	contains(t, r.stdout, "\n   20  no findings\n  180  not scanned\n")
+	if got := requests.Load(); got > 28 {
+		t.Errorf("sent %d requests, want the 20 accepted and 8 at most after them", got)
+	}
+}
+
+// The API answers an inactive key with the same status.
+func TestInactiveKeyIsNotOutOfCredits(t *testing.T) {
+	c := newCLI(t)
+	endpoint, _ := refusing(t, 0, "key is currently inactive")
+	c.createProfile(t, "", endpoint, "key:secret")
+	writeFile(t, filepath.Join(c.home, "a.txt"), "good")
+
+	for _, args := range []string{"files process a.txt", "files async a.txt", "files fetch https://example.com/a.pdf", "files retrieve abc", "ping", "account"} {
+		r := c.run(t, strings.Fields(args)...)
+		r.mustFail(t)
+		contains(t, r.stdout+r.stderr, "Please accept our apologies but this key is currently inactive", "request ID req_1")
+		lacks(t, r.stdout+r.stderr, "credits", "Billing")
+	}
+}
+
+// The API refuses a key before it reads the file, which cuts a big upload short.
+func TestRefusedBeforeTheUploadEnds(t *testing.T) {
+	c := newCLI(t)
+	endpoint, _ := refusing(t, 0, "account is out of credits")
+	c.createProfile(t, "", endpoint, "key:secret")
+	writeFile(t, filepath.Join(c.home, "big.bin"), strings.Repeat("x", 32<<20))
+	for _, command := range []string{"process", "async"} {
+		r := c.run(t, "files", command, "big.bin")
+		r.mustFail(t)
+		contains(t, r.stderr, "Error: this account is out of credits, so sc stopped.")
+		lacks(t, r.stdout+r.stderr, "closed pipe")
 	}
 }
