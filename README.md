@@ -71,7 +71,7 @@ Set up your API credentials and endpoint:
 sc profile create --endpoint api-us1.scanii.com --credentials YOUR_KEY:YOUR_SECRET
 ```
 
-This creates a `default` profile stored in `~/.config/scanii-cli/`. You can create named profiles for different environments:
+This creates a `default` profile stored in `~/.config/scanii-cli/`. Run `sc profile create` without flags to be asked for both instead. You can create named profiles for different environments:
 
 ```shell
 sc profile create staging --endpoint localhost:4000 --credentials key:secret
@@ -83,11 +83,17 @@ List configured profiles:
 sc profile list
 ```
 
+`sc profile list NAME` shows one profile. It shows the API key but never the secret, which is only in the profile file.
+
+`sc` always uses HTTPS, except when the endpoint is this computer: `localhost`, `127.0.0.1` or `[::1]`, with any port.
+
 ### 2. Test connectivity
 
 ```shell
 sc ping
 ```
+
+`sc ping` exits non-zero when the API can't be reached or doesn't accept the key.
 
 Use a non-default profile with the `-p` flag:
 
@@ -149,11 +155,20 @@ for every request:
 2026-08-08 08:41:43.508 DEBUG 24068 internal/commands/file/common.go:38                : processed file path=/path/to/backup.tar status=201 request_id=req_9f3a1c
 ```
 
-Asynchronous scan (returns immediately with a pending result ID):
+Asynchronous scan (returns as soon as the file is submitted, before it is scanned):
 
 ```shell
 sc files async /path/to/file.pdf
 ```
+
+```
+Submitted, not scanned yet. Get the result with: sc files retrieve 2f8c6bc027414d3db1c484cfc45b805e
+
+✔ Completed in 312 ms, 1 file(s) submitted. Throughput 590.4 KB/s
+✔ Submitted: 1, unable to submit: 0
+```
+
+With a directory, it lists the result ID of every file it submitted.
 
 Retrieve the result of an async scan:
 

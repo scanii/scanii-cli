@@ -25,6 +25,7 @@ type progressTracker struct {
 	extraFiles  atomic.Uint64 // files found inside archives while the run goes
 	bytesTotal  uint64
 	name        string
+	async       bool // the API answers before it scans, so there is no analysis to wait for
 
 	mu      sync.Mutex
 	spinner *terminal.Spinner
@@ -92,7 +93,15 @@ func (t *progressTracker) analyzing() {
 		return
 	}
 	t.bar.Done()
-	t.spinner = terminal.NewSpinner(fmt.Sprintf("Analyzing %s", t.name))
+	t.spinner = terminal.NewSpinner(t.waitLabel())
+}
+
+// waitLabel says what the wait after the upload of a single file is for.
+func (t *progressTracker) waitLabel() string {
+	if t.async {
+		return fmt.Sprintf("Submitting %s", t.name)
+	}
+	return fmt.Sprintf("Analyzing %s", t.name)
 }
 
 // stop clears any spinner and finishes the bar. It is idempotent, so callers can

@@ -122,6 +122,7 @@ func callFileRetrieve(ctx context.Context, c *client.Client, s string, wait int,
 
 			// Processing not complete yet — if not waiting, return what we have
 			if wait == 0 {
+				result.pending = true
 				printFileResult(&result)
 				return &result, nil
 			}

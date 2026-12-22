@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+These commands used to exit 0 and now exit non-zero, so check any script that relies on them:
+
+- `sc ping`, when the API doesn't answer with a 200, for example because it refuses the key.
+- A mistyped subcommand, such as `sc files proces`.
+- `sc files process`, when the API answers with an error in place of a result.
+
+### Changed
+
+- `sc profile list <name>` shows the API key and no longer the secret. To read the secret back, use the profile file in `~/.config/scanii-cli/` (#117).
+- `sc` uses plain HTTP only when the endpoint is exactly `localhost`, `127.0.0.1` or `[::1]`, with any port, and HTTPS for everything else. Before, any host whose name started with `localhost` was sent credentials unencrypted, and `127.0.0.1` and `[::1]` did not work without TLS (#117).
+
+### Fixed
+
+- `sc files async` no longer prints "findings: none" or counts files as analyzed before they are scanned. It says the file was submitted and how to get the result, and with a directory it lists the ID of every file (#118).
+- `sc files retrieve` says that a scan is still running instead of printing "findings: none" (#118).
+- `sc files process` reports a result that carries an error as a failure instead of printing "findings: none" (#118).
+- `sc ping` prints an error and exits non-zero when the API refuses the key or answers with any other error, instead of "Ping successful" (#118).
+- `sc profile create` without a name creates the `default` profile, as the README and the "no default profile configured" message say (#118).
+- A mistyped subcommand prints an error with the closest command and exits non-zero, instead of printing the help page and exiting 0 (#118).
+- `sc files delete` with an unknown ID prints only the error. The log line above it needs `-v` (#118).
+- Informational lines use the terminal's own text color instead of white, which can't be read on a light background (#118).
+
 ## [1.14.0] — 2026-12-18
 
 ### Added

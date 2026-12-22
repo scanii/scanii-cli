@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/uvasoftware/scanii-cli/internal/client"
+	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
@@ -22,6 +23,9 @@ type resultRecord struct {
 	contentLength uint64
 	creationDate  string
 	metadata      map[string]string
+	// pending is set on a file the API accepted but has not scanned yet, so that
+	// having no findings is never read as being clean.
+	pending bool
 	// requestID identifies the API request that produced this record, and
 	// timings is where its wall clock went.
 	requestID string
@@ -72,6 +76,15 @@ func extractMetadata(metadata string) map[string]string {
 	return result
 }
 
+// retrieveHint is the command that gets the result of a scan started with the
+// named profile: the result is only there for the account that asked for it.
+func retrieveHint(profileName, id string) string {
+	if profileName == profile.DefaultProfileName {
+		return "sc files retrieve " + id
+	}
+	return fmt.Sprintf("sc -p %s files retrieve %s", profileName, id)
+}
+
 func printFileResult(result *resultRecord) {
 	if result.path != "" {
 		terminal.Title(fmt.Sprintf("%s:", result.path))
@@ -104,9 +117,12 @@ func printFileResult(result *resultRecord) {
 		terminal.KeyValueW("creation date:", terminal.FormatTime(result.creationDate), 16)
 	}
 
-	if len(result.findings) > 0 {
+	switch {
+	case result.pending:
+		terminal.KeyValue("status:", "waiting for the scan to finish")
+	case len(result.findings) > 0:
 		terminal.KeyValue("findings:", strings.Join(result.findings, ","))
-	} else {
+	default:
 		terminal.KeyValue("findings:", "none")
 	}
 

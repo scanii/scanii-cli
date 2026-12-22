@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	sha1hash "crypto/sha1" //nolint:gosec
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -231,6 +232,7 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				} else {
 					r.id = *result.Pending.ID
 					r.location = result.Header.Get("Location")
+					r.pending = true
 				}
 
 				consumer(r)
@@ -286,6 +288,13 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 					}
 					if pr.Metadata != nil {
 						r.metadata = *pr.Metadata
+					}
+
+					// a result that carries an error was not scanned, whatever its status
+					if pr.Error != nil && *pr.Error != "" {
+						r.err = errors.New(*pr.Error)
+						consumer(r)
+						return nil
 					}
 
 					// a comparison is only meaningful with both sides in hand —

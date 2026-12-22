@@ -26,7 +26,14 @@ var (
 )
 
 func main() {
+	if err := rootCommand().Execute(); err != nil {
+		terminal.Error(err.Error())
+		os.Exit(1)
+	}
+}
 
+// rootCommand builds sc with all its commands.
+func rootCommand() *cobra.Command {
 	cobra.EnableCommandSorting = false
 
 	rootCmd := &cobra.Command{
@@ -82,9 +89,11 @@ func main() {
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(server.Command())
 
-	err := rootCmd.Execute()
-	if err != nil {
-		terminal.Error(err.Error())
-		os.Exit(1)
-	}
+	// cobra adds these two on Execute; adding them now lets the check below reach
+	// them too, "sc completion" has subcommands of its own
+	rootCmd.InitDefaultHelpCmd()
+	rootCmd.InitDefaultCompletionCmd()
+	rejectUnknownSubcommands(rootCmd)
+
+	return rootCmd
 }

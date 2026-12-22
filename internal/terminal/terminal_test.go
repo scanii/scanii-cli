@@ -116,6 +116,20 @@ func TestInfo(t *testing.T) {
 	}
 }
 
+// On a terminal, plain text carries no color at all: a fixed one disappears on
+// some backgrounds.
+func TestInfoUsesTheTerminalsOwnColor(t *testing.T) {
+	out := captureOut(func() {
+		old := ttyResult
+		ttyResult = true
+		defer func() { ttyResult = old }()
+		Info("hello")
+	})
+	if out != "hello\n" {
+		t.Fatalf("expected plain text, got %q", out)
+	}
+}
+
 func TestList(t *testing.T) {
 	out := captureOut(func() { List([]string{"first", "second", "third"}) })
 	if !strings.Contains(out, "1. first") {

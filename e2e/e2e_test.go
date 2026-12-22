@@ -70,6 +70,9 @@ func TestEndToEnd(t *testing.T) {
 		mustContain(t, out, `Profile "default" saved`)
 		out = s.sc(t, 0, "profile", "list")
 		mustContain(t, out, "default", "endpoint="+s.endpoint, "key="+s.key)
+		out = s.sc(t, 0, "profile", "list", "default")
+		mustContain(t, out, s.key)
+		mustNotContain(t, out, s.secret)
 	})
 
 	step("ping", func(t *testing.T) {
@@ -127,7 +130,8 @@ func TestEndToEnd(t *testing.T) {
 
 	step("async then retrieve", func(t *testing.T) {
 		out := s.sc(t, 0, "files", "async", malware)
-		mustContain(t, out, "location:")
+		mustContain(t, out, "location:", "not scanned yet", "sc files retrieve", "Submitted: 1, unable to submit: 0")
+		mustNotContain(t, out, "findings")
 		id := resultID(t, out)
 		out = s.sc(t, 0, "files", "retrieve", "--wait", "30", id)
 		mustContain(t, out, "Result found", "findings:       "+malwareFinding)
@@ -161,9 +165,7 @@ func TestEndToEnd(t *testing.T) {
 		out = s.sc(t, 0, "auth-token", "retrieve", token)
 		mustContain(t, out, "id:             "+token)
 
-		// a token authenticates on its own: the id as the key and no secret. The
-		// authentication checks use account, not ping: sc ping reports success
-		// whatever status the API answers with.
+		// a token authenticates on its own: the id as the key and no secret
 		s.sc(t, 0, "profile", "create", "token", "--endpoint", s.endpoint, "--credentials", token+":")
 		out = s.sc(t, 0, "-p", "token", "account")
 		mustContain(t, out, "Account information")
@@ -176,10 +178,17 @@ func TestEndToEnd(t *testing.T) {
 
 	step("wrong credentials", func(t *testing.T) {
 		s.sc(t, 0, "profile", "create", "wrong", "--endpoint", s.endpoint, "--credentials", s.key+":not-the-secret")
-		out := s.sc(t, 1, "-p", "wrong", "account")
+		out := s.sc(t, 1, "-p", "wrong", "ping")
+		mustContain(t, out, "didn't accept this API key")
+		out = s.sc(t, 1, "-p", "wrong", "account")
 		mustContain(t, out, "status: 401")
 		out = s.sc(t, 1, "-p", "wrong", "files", "process", clean)
 		mustContain(t, out, "status 401", "unable to process: 1")
+	})
+
+	step("mistyped subcommand", func(t *testing.T) {
+		out := s.sc(t, 1, "files", "proces", clean)
+		mustContain(t, out, "Did you mean sc files process?")
 	})
 
 	step("profile delete", func(t *testing.T) {
