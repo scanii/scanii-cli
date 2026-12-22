@@ -30,6 +30,7 @@
 - `sc files async` no longer prints "findings: none" or counts files as analyzed before they are scanned. It says the file was submitted and how to get the result, and with a directory it lists the ID of every file (#118).
 - `sc files retrieve` says that a scan is not ready instead of printing "findings: none" (#118).
 - A scan that is stopped with SIGTERM, as CI does with a job that is canceled or takes too long, exits 1 as it does on Ctrl+C. It exited 0, which looked like a finished scan. So does every other command but `sc server`, which still exits 0 because that is how it ends (#120).
+- A file in a folder that can't be looked at when its turn comes, for example because it was deleted during the scan, is reported as failed. Before, it was left out without a word (#112).
 - `sc files process` reports a result that carries an error, or that has no checksum or no findings list, as a failure instead of printing "findings: none" (#118).
 - `sc files retrieve` and `sc files fetch --wait` fail when the file could not be scanned, instead of printing "Result found" and exiting 0 (#118).
 - `sc files` commands report a response without an ID as an error instead of crashing (#118).

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -305,6 +307,53 @@ func TestJSONArchives(t *testing.T) {
 		t.Errorf("summary: %v, error %v", s.Summary, s.Error)
 	}
 	contains(t, strings.Join(paths, "\n"), "uploads/a.zip!empty.txt")
+}
+
+// Files come and go while a folder is scanned. Each one is listed, once, as it
+// was when its turn came.
+func TestFolderThatChanges(t *testing.T) {
+	c := newCLI(t)
+	name := func(i int) string { return filepath.Join(c.home, "uploads", fmt.Sprintf("f%02d.txt", i)) }
+	var change sync.Once
+	endpoint := api(t, func(w http.ResponseWriter, r *http.Request) {
+		change.Do(func() {
+			if err := errors.Join(os.Remove(name(18)), os.Truncate(name(19), 0), os.WriteFile(name(20), []byte("good"), 0o600)); err != nil {
+				t.Error(err)
+			}
+		})
+		scanned(w, r)
+	})
+	c.createProfile(t, "", endpoint, "key:secret")
+	for _, output := range []string{"json", "text"} {
+		change = sync.Once{}
+		for i := range 20 {
+			writeFile(t, name(i), "good")
+		}
+		writeFile(t, name(20), "")
+
+		r := c.run(t, "files", "process", "-c", "1", "uploads", "--output", output)
+		r.mustFail(t)
+		if output == "text" {
+			contains(t, r.stdout, "FAILED  ", "   1  failed\n  19  no findings\n   1  empty, not scanned\n")
+			continue
+		}
+		s, paths := r.scan(t)
+		if len(paths) != 21 || s.Files[18].Result != "failed" || s.Files[19].Result != "not_scanned" || s.Files[20].Result != "no_findings" {
+			t.Errorf("got %s", r.stdout)
+		}
+	}
+}
+
+func TestJSONChecksumMismatch(t *testing.T) {
+	c := newCLI(t)
+	c.createProfile(t, "", api(t, answer(http.StatusCreated, map[string]any{"id": "abc", "checksum": "123", "findings": []string{}, "content_length": -5})), "key:secret")
+	writeFile(t, filepath.Join(c.home, "a.txt"), "hello")
+	r := c.run(t, "files", "process", "a.txt", "--output", "json")
+	r.mustFail(t)
+	s, _ := r.scan(t)
+	if f := s.Files[0]; f.Result != "failed" || f.SHA256 != nil || *f.Size != 5 {
+		t.Errorf("got %s", r.stdout)
+	}
 }
 
 func TestJSONHiddenFile(t *testing.T) {

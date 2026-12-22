@@ -24,6 +24,8 @@ func TestStoppedScanFails(t *testing.T) {
 		"files async uploads",
 		"files fetch https://example.com/a.pdf",
 		"files retrieve --wait 60 abc",
+		"files process uploads --output json",
+		"files async uploads --output json",
 	} {
 		for sig, want := range map[syscall.Signal]int{syscall.SIGTERM: 1, syscall.SIGINT: 1, syscall.SIGQUIT: 1, syscall.SIGHUP: 129} {
 			if signal.Ignored(sig) {
@@ -45,8 +47,8 @@ func TestStoppedScanFails(t *testing.T) {
 				writeFile(t, filepath.Join(c.home, "uploads", "b.txt"), "good")
 
 				cmd := c.command(t, strings.Fields(args)...)
-				var out bytes.Buffer
-				cmd.Stdout, cmd.Stderr = &out, &out
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
 				if err := cmd.Start(); err != nil {
 					t.Fatal(err)
 				}
@@ -60,7 +62,10 @@ func TestStoppedScanFails(t *testing.T) {
 				}
 				_ = cmd.Wait()
 				if code := cmd.ProcessState.ExitCode(); code != want {
-					t.Errorf("%s: want exit code %d:\n%s", cmd.ProcessState, want, out.String())
+					t.Errorf("%s: want exit code %d:\n%s", cmd.ProcessState, want, stdout.String()+stderr.String())
+				}
+				if strings.HasSuffix(args, "json") && stdout.Len() > 0 {
+					t.Errorf("a stopped scan printed a result:\n%s", stdout.String())
 				}
 				// the agent leaves a file behind when it is not closed
 				if _, err := os.Stat(filepath.Join(c.home, "gops", strconv.Itoa(cmd.Process.Pid))); !os.IsNotExist(err) {

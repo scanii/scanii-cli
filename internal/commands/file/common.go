@@ -81,7 +81,7 @@ func (r *resultRecord) fill(pr *client.ProcessingResponse) {
 	if pr.Findings != nil {
 		r.findings = *pr.Findings
 	}
-	if pr.ContentLength != nil {
+	if pr.ContentLength != nil && *pr.ContentLength >= 0 && *pr.ContentLength < 1<<63 {
 		r.contentLength = uint64(*pr.ContentLength)
 		r.sized = true
 	}

@@ -14,6 +14,7 @@ func TestJSONErrors(t *testing.T) {
 		"files process --output json":        "which file or folder?",
 		"server --output json":               "sc server has no JSON output",
 		"--output json -v completion bash":   "sc completion bash has no JSON output",
+		"ping -p --output=json":              "--output is where the value of another flag should be",
 	} {
 		r := c.run(t, strings.Fields(args)...)
 		r.mustFail(t)
@@ -30,10 +31,16 @@ func TestJSONErrors(t *testing.T) {
 	r := c.run(t, "ping", "--output", "yaml")
 	r.mustFail(t)
 	contains(t, r.stderr, "use text or json")
-	r = c.run(t, "ping", "--output", "json", "--help")
-	r.mustSucceed(t)
-	if r.stdout != "" {
-		t.Errorf("help on stdout: %q", r.stdout)
+	// a success without a document would leave a script with nothing to go by
+	for _, args := range []string{"ping --help", "files", "", "--version"} {
+		r = c.run(t, append(strings.Fields(args), "--output", "json")...)
+		r.mustFail(t)
+		contains(t, r.stdout, "this has no JSON output")
+		if !json.Valid([]byte(r.stdout)) {
+			t.Errorf("%q: stdout is not JSON: %s", args, r.stdout)
+		}
 	}
-	contains(t, r.stderr, "sc ping")
+	r = c.run(t, "__complete", "files", "process", "--output", "json", "")
+	r.mustSucceed(t)
+	contains(t, r.stdout, ":")
 }

@@ -133,18 +133,32 @@ func newFileJSON(r *resultRecord, outcome string) fileJSON {
 	return f
 }
 
-// newScanJSON puts files together with their counts. err is what stopped the
+// fileOutcome is a file and what came of it.
+type fileOutcome struct {
+	*resultRecord
+	outcome string
+}
+
+func outcomes(list []resultRecord) []fileOutcome {
+	files := make([]fileOutcome, len(list))
+	for i := range list {
+		files[i] = fileOutcome{&list[i], list[i].outcome()}
+	}
+	return files
+}
+
+// writeFiles writes the files along with their counts. stopped is what ended the
 // run, not what is wrong with one of the files.
-func newScanJSON(p *profile.Profile, files []fileJSON, took time.Duration, perf *perfJSON, err error) *scanJSON {
+func writeFiles(p *profile.Profile, files []fileOutcome, took time.Duration, perf *perfJSON, stopped error) error {
 	s := &scanJSON{
 		PlaceJSON:   p.Place(),
-		Files:       files,
+		Files:       []fileJSON{},
 		Summary:     summaryJSON{Files: len(files), DurationMS: took.Milliseconds()},
 		Performance: perf,
-		Error:       cli.NewJSONError(err),
+		Error:       cli.NewJSONError(stopped),
 	}
-	for i := range files {
-		switch files[i].Result {
+	for _, f := range files {
+		switch f.outcome {
 		case outcomeFindings:
 			s.Summary.Findings++
 		case outcomeNoFindings:
@@ -157,21 +171,25 @@ func newScanJSON(p *profile.Profile, files []fileJSON, took time.Duration, perf 
 			s.Summary.NotScanned++
 		}
 	}
-	return s
+	return terminal.WriteJSONList(s, "files", func(yield func(any) bool) {
+		for _, f := range files {
+			if !yield(newFileJSON(f.resultRecord, f.outcome)) {
+				return
+			}
+		}
+	})
 }
 
 // writeScan is printScan for JSON, and returns the error the command ends with.
 func writeScan(p *profile.Profile, r *scanReport, perf bool) error {
-	files := make([]fileJSON, 0, r.files()+uint64(len(r.notScanned)))
+	files := make([]fileOutcome, 0, r.files()+uint64(len(r.notScanned)))
 	for _, list := range [][]resultRecord{r.withFindings, r.failed, r.sent, r.clean} {
-		for i := range list {
-			files = append(files, newFileJSON(&list[i], list[i].outcome()))
-		}
+		files = append(files, outcomes(list)...)
 	}
 	for i := range r.notScanned {
-		files = append(files, newFileJSON(&r.notScanned[i], outcomeNotScanned))
+		files = append(files, fileOutcome{&r.notScanned[i], outcomeNotScanned})
 	}
-	slices.SortStableFunc(files, func(a, b fileJSON) int { return cmp.Compare(*a.Path, *b.Path) })
+	slices.SortStableFunc(files, func(a, b fileOutcome) int { return cmp.Compare(a.path, b.path) })
 
 	var stopped error
 	switch {
@@ -180,7 +198,7 @@ func writeScan(p *profile.Profile, r *scanReport, perf bool) error {
 	case r.walkErr != nil:
 		stopped = r.walkFailure()
 	}
-	if err := terminal.WriteJSON(newScanJSON(p, files, r.elapsed, r.timings.json(perf), stopped)); err != nil {
+	if err := writeFiles(p, files, r.elapsed, r.timings.json(perf), stopped); err != nil {
 		return err
 	}
 	if r.err() != nil {
@@ -192,8 +210,7 @@ func writeScan(p *profile.Profile, r *scanReport, perf bool) error {
 // writeOne writes the result of a file that was asked for by its link or its ID.
 // err is why there is no better one.
 func writeOne(p *profile.Profile, r *resultRecord, took time.Duration, perf *perfJSON, err error) error {
-	files := []fileJSON{newFileJSON(r, r.outcome())}
-	if writeErr := terminal.WriteJSON(newScanJSON(p, files, took, perf, err)); writeErr != nil {
+	if writeErr := writeFiles(p, []fileOutcome{{r, r.outcome()}}, took, perf, err); writeErr != nil {
 		return writeErr
 	}
 	if err != nil || r.err != nil {

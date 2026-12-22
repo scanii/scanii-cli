@@ -315,7 +315,6 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 						consumer(r)
 						return nil
 					}
-					r.sha256 = writeRes.sha256
 
 					switch {
 					case calculatedSha1 == "":
@@ -325,6 +324,9 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 						r.err = fmt.Errorf("checksum mismatch, expected %s, actual %s", calculatedSha1, r.checksum)
 					default:
 						slog.Debug("checksum verified", "expected", calculatedSha1, "actual", r.checksum)
+					}
+					if r.err == nil {
+						r.sha256 = writeRes.sha256
 					}
 				}
 

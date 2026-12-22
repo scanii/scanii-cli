@@ -31,7 +31,12 @@ func main() {
 	if terminal.WantsJSON(os.Args[1:]) {
 		terminal.UseJSON()
 	}
-	if err := rootCommand().Execute(); err != nil {
+	err := rootCommand().Execute()
+	if err == nil && terminal.IsJSON() && !terminal.JSONWritten() {
+		// help, for one: without a document, a script must not see a success
+		err = terminal.NewMessage("this has no JSON output. Run it without ", terminal.Command("--output json"), ".")
+	}
+	if err != nil {
 		if !errors.Is(err, terminal.ErrShown) {
 			printError(err)
 		}
@@ -43,6 +48,7 @@ func main() {
 func rootCommand() *cobra.Command {
 	cobra.EnableCommandSorting = false
 
+	format := terminal.OutputFormat("text")
 	rootCmd := &cobra.Command{
 		Use:     "sc",
 		Version: buildinfo.Version(),
@@ -52,6 +58,9 @@ func rootCommand() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if terminal.IsJSON() != (format == "json") {
+				return terminal.NewMessage("--output is where the value of another flag should be.")
+			}
 			if terminal.IsJSON() && !cli.HasJSON(cmd) {
 				return terminal.NewMessage(terminal.Command(cmd.CommandPath()), " has no JSON output. Run it without ", terminal.Command("--output json"), ".")
 			}
@@ -86,7 +95,7 @@ func rootCommand() *cobra.Command {
 
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 	rootCmd.PersistentFlags().StringVarP(&profileArg, "profile", "p", "default", "profile to use")
-	rootCmd.PersistentFlags().Var(terminal.OutputFormat{}, terminal.OutputFlag, "text for people, or json for scripts")
+	rootCmd.PersistentFlags().Var(&format, terminal.OutputFlag, "text for people, or json for scripts")
 	// what cobra prints itself, such as help
 	rootCmd.SetOut(terminal.Out())
 	rootCmd.AddCommand(profile.Command())

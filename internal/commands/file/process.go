@@ -288,13 +288,9 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	if info.IsDir() {
 		report.folder = true
 		filesTotal = 0
-		emptyFiles, err := walkFiles(ctx, path, opts.ignoreHidden, func(_ string, fi os.FileInfo) {
+		emptyFiles, err := fsWalker(path, opts.ignoreHidden, func(_ string, fi os.FileInfo) {
 			report.bytes += uint64(fi.Size()) // #nosec G115 -- a walked file's size is never negative
 			filesTotal++
-		}, func(emptyPath string) {
-			if opts.everyFile {
-				report.notScanned = append(report.notScanned, emptyRecord(emptyPath))
-			}
 		})
 		if err != nil {
 			return nil, fmt.Errorf("can't read everything in %s, so nothing was sent: %w", path, err)
@@ -338,8 +334,10 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	feed := newFeeder(feedCtx, opts.archive, fileChannel)
 	feed.onExtraItem = func() { tracker.addFiles(1) }
 	feed.onArchiveRead = tracker.addBytes
-	// the ones found while files are sent, by the goroutine that reads them
+	// what the goroutine that reads the files finds. The folder can have changed
+	// since it was counted, so only this walk knows which files there are.
 	var notScanned []resultRecord
+	var emptyFiles int
 	walkCtx := feedCtx
 	if opts.everyFile {
 		feed.onEmptyEntry = func(name string) { notScanned = append(notScanned, emptyRecord(name)) }
@@ -347,18 +345,29 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 		walkCtx = ctx
 	}
 	go func() {
-		// closing the channel is what lets the reader below see walkErr and
-		// notScanned
+		// closing the channel is what lets the reader below see walkErr,
+		// notScanned and emptyFiles
 		defer close(fileChannel)
-		_, report.walkErr = walkFiles(walkCtx, path, opts.ignoreHidden, func(filePath string, fi os.FileInfo) {
-			left := resultRecord{path: filePath}
-			if fi.Mode().IsRegular() {
-				left.setSize(fi.Size())
+		// sent is what is left of a file when it is not
+		left := func(r resultRecord, sent bool) {
+			if !sent && opts.everyFile {
+				notScanned = append(notScanned, r)
 			}
-			if (feedCtx.Err() != nil || !feed.feed(filePath, int64(left.contentLength))) && opts.everyFile { // #nosec G115 -- it was an int64
-				notScanned = append(notScanned, left)
-			}
-		}, nil)
+		}
+		emptyFiles, report.walkErr = walkFiles(walkCtx, path, opts.ignoreHidden, walkHandlers{
+			file: func(filePath string, fi os.FileInfo) {
+				r := resultRecord{path: filePath}
+				if fi.Mode().IsRegular() {
+					r.setSize(fi.Size())
+				}
+				left(r, feedCtx.Err() == nil && feed.feed(filePath, int64(r.contentLength))) // #nosec G115 -- it was an int64
+			},
+			empty: func(filePath string) { left(emptyRecord(filePath), false) },
+			// reported like any other file that can't be read
+			unreadable: func(filePath string, err error) {
+				left(resultRecord{path: filePath}, feedCtx.Err() == nil && feed.send(workItem{name: filePath, err: err}))
+			},
+		})
 	}()
 
 	svc, err := newService(p, opts.concurrency)
@@ -394,6 +403,10 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	tracker.stop()
 	report.elapsed = time.Since(start)
 	report.notScanned = append(report.notScanned, notScanned...)
+	// without credits, the walk can have ended before it saw all of them
+	if report.folder && (!report.outOfCredits || opts.everyFile) {
+		report.emptyFiles = uint64(emptyFiles) // #nosec G115 -- a count
+	}
 	if total := tracker.files(); report.outOfCredits && total > report.files() {
 		report.notSent = total - report.files()
 	}
@@ -408,7 +421,7 @@ func (r *scanReport) add(result *resultRecord) {
 		r.outOfCredits = true
 		// the files after the first one that was refused have no answer
 		var answer *client.AnswerError
-		if errors.As(result.err, &answer) {
+		if r.creditsErr == nil || errors.As(result.err, &answer) {
 			r.creditsErr = result.err
 		}
 		if r.everyFile {
@@ -449,12 +462,21 @@ func emptyRecord(path string) resultRecord { return resultRecord{path: path, siz
 // analysis, and reports how many empty files it skipped along the way. Empty
 // content is rejected by the API with a 400, so uploading it only buys an error.
 func fsWalker(root string, ignoreHidden bool, handler func(path string, info os.FileInfo)) (emptyFiles int, err error) {
-	return walkFiles(context.Background(), root, ignoreHidden, handler, nil)
+	return walkFiles(context.Background(), root, ignoreHidden, walkHandlers{file: handler})
 }
 
-// walkFiles is fsWalker for a walk that ends early when ctx is done, and that
-// calls onEmpty, when set, for every empty file.
-func walkFiles(ctx context.Context, root string, ignoreHidden bool, handler func(path string, info os.FileInfo), onEmpty func(path string)) (emptyFiles int, err error) {
+// walkHandlers is what a walk calls for the files it comes across. All but file
+// can be nil.
+type walkHandlers struct {
+	file  func(path string, info os.FileInfo)
+	empty func(path string)
+	// unreadable gets the files that are in a folder but can't be looked at, for
+	// example because they were deleted just then
+	unreadable func(path string, err error)
+}
+
+// walkFiles is fsWalker for a walk that ends early when ctx is done.
+func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkHandlers) (emptyFiles int, err error) {
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return filepath.SkipAll
@@ -477,19 +499,22 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handler func
 		if err != nil {
 			// a file we cannot stat is one we cannot size or open; the walk
 			// carries on rather than failing the whole run over it
-			slog.Debug("ignoring unreadable file", "path", path, "error", err)
+			slog.Debug("can't look at file", "path", path, "error", err)
+			if handle.unreadable != nil {
+				handle.unreadable(path, err)
+			}
 			return nil
 		}
 		if info.Size() == 0 {
 			slog.Debug("ignoring empty file", "path", path)
 			emptyFiles++
-			if onEmpty != nil {
-				onEmpty(path)
+			if handle.empty != nil {
+				handle.empty(path)
 			}
 			return nil
 		}
 
-		handler(path, info)
+		handle.file(path, info)
 		return nil
 	})
 	return emptyFiles, err

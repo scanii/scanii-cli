@@ -863,7 +863,7 @@ Every file is listed in `files`, sorted by `path`, and `result` is one of these:
 |----------|---------|------------|
 | `findings` | Scanned, and something was found | the list |
 | `no_findings` | Scanned, and nothing was found | `[]` |
-| `failed` | Could not be scanned, `error` says why | `null` |
+| `failed` | Could not be read or scanned, `error` says why | `null` |
 | `pending` | Sent, but there is no result yet. Get it with `sc files retrieve ID` | `null` |
 | `not_scanned` | Never scanned: the file is empty, is hidden and `--ignore-hidden` was used on it, or was left when the account ran out of credits | `null` |
 
@@ -875,9 +875,9 @@ This only succeeds when every file in a folder was scanned and has no findings:
 sc files process uploads --output json | jq -e '.error == null and (.files | length > 0 and all(.result == "no_findings"))'
 ```
 
-- `sha1` comes from the API. `sha256` is computed by `sc`, so it is `null` for `fetch` and `retrieve`, and for files that failed.
+- `sha1` comes from the API. `sha256` is computed by `sc`, so it is `null` for `fetch` and `retrieve`, and for files that failed or were never sent.
 - `path` is the link for `fetch`, and `null` for `retrieve`. A path that isn't valid UTF-8 has `�` in place of the invalid bytes.
-- With `--archive-password`, the files in an archive are listed as `archive.zip!name`. An archive that wasn't read to its end because the credits ran out is also listed itself, as `not_scanned`.
+- With `--archive-password`, the files in an archive are listed as `archive.zip!name`, twice if it holds two with the same name. An archive that wasn't read to its end because the credits ran out is also listed itself, as `not_scanned`.
 
 ### Errors
 
@@ -912,7 +912,7 @@ The `error` next to `files` says what stopped a run that has something to show f
 
 With `--perf`, the `sc files` commands add `performance`: `requests`, `reused_connections`, `request_id` when there was only one request, and the mean `dns_ms`, `connect_ms`, `tls_ms`, `request_transfer_ms`, `server_processing_ms`, `response_transfer_ms` and `total_ms`. A phase that didn't happen is `null`.
 
-`sc server`, `sc completion` and `sc help` have no result to print, so they refuse the flag.
+`sc server`, `sc completion` and help have no result to print, so they fail with an error when used with the flag.
 
 ## Colors and scripts
 
