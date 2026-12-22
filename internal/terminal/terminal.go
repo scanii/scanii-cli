@@ -248,30 +248,6 @@ func Table(indent string, headers []string, rows [][]string) {
 	}
 }
 
-// ReadSecret prints a prompt and reads a line from the terminal without showing
-// what is typed or pasted. Call it only when CanAsk.
-func ReadSecret(prompt string) (string, error) {
-	in, ok := stdin.(*os.File)
-	if !ok {
-		return "", errCanceled
-	}
-
-	restore, err := makeRaw(in)
-	if err != nil {
-		return "", err
-	}
-	defer restore()
-
-	line, err := term.NewTerminal(struct {
-		io.Reader
-		io.Writer
-	}{in, stdout}, "").ReadPassword(prompt)
-	if err != nil {
-		_, _ = fmt.Fprint(stdout, "\r\n")
-	}
-	return line, err
-}
-
 // renderProgress draws a single frame of a progress bar over the current line.
 // Anywhere but on a terminal it draws nothing: the result says all there is to.
 func renderProgress(label string, current, total uint64, status, strong string) {
