@@ -9,12 +9,12 @@ import (
 func TestJSONErrors(t *testing.T) {
 	c := newCLI(t)
 	for args, want := range map[string]string{
-		"--output json files proces a.pdf":   `there's no "proces" command. Did you mean sc files process?`,
-		"files process --nope --output=json": "--nope",
-		"files process --output json":        "which file or folder?",
-		"server --output json":               "sc server has no JSON output",
-		"--output json -v completion bash":   "sc completion bash has no JSON output",
-		"ping -p --output=json":              "--output is where the value of another flag should be",
+		"--json files proces a.pdf":   `there's no "proces" command. Did you mean sc files process?`,
+		"files process --nope --json": "--nope",
+		"files process --json":        "which file or folder?",
+		"server --json":               "sc server has no JSON output",
+		"--json -v completion bash":   "sc completion bash has no JSON output",
+		"ping -p --json":              "--json is where the value of another flag should be",
 	} {
 		r := c.run(t, strings.Fields(args)...)
 		r.mustFail(t)
@@ -28,19 +28,27 @@ func TestJSONErrors(t *testing.T) {
 		}
 	}
 
-	r := c.run(t, "ping", "--output", "yaml")
+	r := c.run(t, "ping", "--json=yaml")
 	r.mustFail(t)
-	contains(t, r.stderr, "use text or json")
+	contains(t, r.stdout, `invalid argument \"yaml\"`)
+	// among other short flags, but not as the value of one
+	for args, want := range map[string]bool{"version -j": true, "version -vj": true, "-jv version": true, "version -pj": false, "version --json=false": false} {
+		r = c.run(t, strings.Fields(args)...)
+		r.mustSucceed(t)
+		if json.Valid([]byte(r.stdout)) != want {
+			t.Errorf("%s: JSON should be %v: %s", args, want, r.stdout)
+		}
+	}
 	// a success without a document would leave a script with nothing to go by
 	for _, args := range []string{"ping --help", "files", "", "--version"} {
-		r = c.run(t, append(strings.Fields(args), "--output", "json")...)
+		r = c.run(t, append(strings.Fields(args), "--json")...)
 		r.mustFail(t)
 		contains(t, r.stdout, "this has no JSON output")
 		if !json.Valid([]byte(r.stdout)) {
 			t.Errorf("%q: stdout is not JSON: %s", args, r.stdout)
 		}
 	}
-	r = c.run(t, "__complete", "files", "process", "--output", "json", "")
+	r = c.run(t, "__complete", "files", "process", "--json", "")
 	r.mustSucceed(t)
 	contains(t, r.stdout, ":")
 }

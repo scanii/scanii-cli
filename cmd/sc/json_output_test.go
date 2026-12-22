@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,7 +74,7 @@ func TestJSONShapes(t *testing.T) {
 	endpoint := testutil.StartServer().Endpoint
 	run := func(golden string, args ...string) result {
 		t.Helper()
-		r := c.run(t, append(args, "--output", "json")...)
+		r := c.run(t, append(args, "--json")...)
 		r.mustSucceed(t)
 		lacks(t, r.stdout+r.stderr, "topsecret")
 		sameJSON(t, r, endpoint, golden)
@@ -105,7 +106,7 @@ func TestJSONShapes(t *testing.T) {
 	run("deleted", "files", "delete-trace", id)
 	run("deleted-perf", "files", "delete", id, "--perf")
 
-	r := c.run(t, "version", "--output", "json")
+	r := c.run(t, "version", "--json")
 	r.mustSucceed(t)
 	if !regexp.MustCompile(`^\{\n  "version": "[^"]+",\n  "built_at": ("[^"]+"|null),\n  "go": "[^"]+",\n  "os": "\w+",\n  "arch": "\w+"\n\}\n$`).MatchString(r.stdout) {
 		t.Errorf("version: %s", r.stdout)
@@ -161,7 +162,7 @@ func TestJSONFailures(t *testing.T) {
 		{"profile create", "error-questions", 1},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
-			r := c.run(t, append(strings.Fields(tc.args), "--output=json")...)
+			r := c.run(t, append(strings.Fields(tc.args), "--json")...)
 			if r.code != tc.code {
 				t.Errorf("exit code %d, want %d", r.code, tc.code)
 			}
@@ -237,7 +238,7 @@ func TestJSONOutOfCredits(t *testing.T) {
 			}
 			writeFile(t, filepath.Join(c.home, "uploads", "empty.txt"), "")
 
-			r := c.run(t, append(strings.Fields(tc.args), "--output", "json")...)
+			r := c.run(t, append(strings.Fields(tc.args), "--json")...)
 			r.mustFail(t)
 			s, paths := r.scan(t)
 			if tc.name != "file" && len(paths) != 201 {
@@ -292,7 +293,7 @@ func TestJSONArchives(t *testing.T) {
 	writeZip(t, filepath.Join(c.home, "uploads", "a.zip"), entries)
 	writeZip(t, filepath.Join(c.home, "uploads", "b.zip"), entries)
 
-	r := c.run(t, "files", "process", "-c", "1", "--archive-password", "x", "uploads", "--output", "json")
+	r := c.run(t, "files", "process", "-c", "1", "--archive-password", "x", "uploads", "--json")
 	r.mustFail(t)
 	s, paths := r.scan(t)
 	if s.Summary["no_findings"] != 2 {
@@ -301,7 +302,7 @@ func TestJSONArchives(t *testing.T) {
 	contains(t, strings.Join(paths, "\n"), "uploads/a.zip\n", "uploads/b.zip", "uploads/a.zip!e")
 
 	c.createProfile(t, "", testutil.StartServer().Endpoint, "key:secret")
-	r = c.run(t, "files", "process", "--archive-password", "x", "uploads/a.zip", "--output", "json")
+	r = c.run(t, "files", "process", "--archive-password", "x", "uploads/a.zip", "--json")
 	r.mustSucceed(t)
 	s, paths = r.scan(t)
 	if s.Summary["no_findings"] != 50 || s.Summary["not_scanned"] != 1 || s.Error != nil {
@@ -332,7 +333,7 @@ func TestFolderThatChanges(t *testing.T) {
 		}
 		writeFile(t, name(20), "")
 
-		r := c.run(t, "files", "process", "-c", "1", "uploads", "--output", output)
+		r := c.run(t, "files", "process", "-c", "1", "uploads", "--json="+strconv.FormatBool(output == "json"))
 		r.mustFail(t)
 		if output == "text" {
 			contains(t, r.stdout, "FAILED  ", "   1  failed\n  19  no findings\n   1  empty, not scanned\n")
@@ -364,7 +365,7 @@ func TestJSONOutOfCreditsAndUnreadableFolder(t *testing.T) {
 	for _, name := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "gone/e.txt", "z.txt"} {
 		writeFile(t, filepath.Join(c.home, "uploads", name), "good")
 	}
-	r := c.run(t, "files", "process", "-c", "1", "uploads", "--output", "json")
+	r := c.run(t, "files", "process", "-c", "1", "uploads", "--json")
 	r.mustFail(t)
 	s, _ := r.scan(t)
 	if s.Error == nil || s.Error.Status != 403 {
@@ -377,7 +378,7 @@ func TestJSONChecksumMismatch(t *testing.T) {
 	c := newCLI(t)
 	c.createProfile(t, "", api(t, answer(http.StatusCreated, map[string]any{"id": "abc", "checksum": "123", "findings": []string{}, "content_length": -5})), "key:secret")
 	writeFile(t, filepath.Join(c.home, "a.txt"), "hello")
-	r := c.run(t, "files", "process", "a.txt", "--output", "json")
+	r := c.run(t, "files", "process", "a.txt", "--json")
 	r.mustFail(t)
 	s, _ := r.scan(t)
 	if f := s.Files[0]; f.Result != "failed" || f.SHA256 != nil || *f.Size != 5 {
@@ -389,7 +390,7 @@ func TestJSONHiddenFile(t *testing.T) {
 	c := newCLI(t)
 	c.createProfile(t, "", "localhost:1", "key:secret")
 	writeFile(t, filepath.Join(c.home, ".env"), "hello")
-	r := c.run(t, "files", "process", "-i", ".env", "--output", "json")
+	r := c.run(t, "files", "process", "-i", ".env", "--json")
 	r.mustSucceed(t)
 	s, _ := r.scan(t)
 	if len(s.Files) != 1 || s.Files[0].Result != "not_scanned" || *s.Files[0].Size != 5 {
@@ -406,7 +407,7 @@ func TestJSONWithLogs(t *testing.T) {
 		"files process uploads -m nonsense": "invalid metadata entry",
 		"profile list":                      "can't read the broken profile",
 	} {
-		r := c.run(t, append(strings.Fields(args), "--output", "json")...)
+		r := c.run(t, append(strings.Fields(args), "--json")...)
 		r.mustSucceed(t)
 		if !json.Valid([]byte(r.stdout)) {
 			t.Errorf("%s: stdout is not JSON:\n%s", args, r.stdout)
