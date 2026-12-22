@@ -495,7 +495,8 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkH
 			return nil
 		}
 
-		info, err := d.Info()
+		// d.Info can be as old as the list of the folder, on Windows it always is
+		info, err := os.Lstat(path)
 		if err != nil {
 			// a file we cannot stat is one we cannot size or open; the walk
 			// carries on rather than failing the whole run over it
