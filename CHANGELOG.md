@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.15.1] — 2026-12-23
+
 ### Fixed
 
 - The release has its binaries, container image and Homebrew formula again. The build of 1.15.0 failed, so that release has nothing to download and `install.sh` could not install it (#128).
