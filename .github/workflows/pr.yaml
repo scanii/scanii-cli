@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 # The required checks are lint, test and test/e2e. test and test/e2e are fan-in jobs over the 3-OS
-# matrices: a matrix leg reports "name (leg)", never the bare name a ruleset can require.
+# matrices: a matrix leg reports "name (leg)", never the bare name a ruleset can require. test also
+# covers the release build.
 jobs:
   # gofmt, go vet, staticcheck, govulncheck, gosec and the go-licenses allowlist (make lint). The
   # analyzers are pinned in tools/go.mod.
@@ -71,14 +72,41 @@ jobs:
 
       - run: make test/ci
 
+  # What goreleaser.yaml builds on a tag, without validating the tag or publishing: binaries, archives
+  # and the container image. Without it, a broken .goreleaser.yaml shows only once a tag is pushed.
+  release-build:
+    name: release build
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # GoReleaser reads the tags
+          fetch-depth: 0
+          # the jobs run third-party tool code and need no git auth afterwards
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27'
+          check-latest: true
+
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          # the version goreleaser.yaml releases with
+          version: '~> v2'
+          args: release --snapshot --clean
+
   test:
     name: test
-    needs: unit
+    needs: [ unit, release-build ]
     if: always()
     timeout-minutes: 2
     runs-on: ubuntu-latest
     steps:
-      - run: '[ "${{ needs.unit.result }}" = success ]'
+      - run: '[ "${{ needs.unit.result }}" = success ] && [ "${{ needs.release-build.result }}" = success ]'
 
   # Builds sc, starts sc server in the background and runs real sc commands against it (make test/e2e).
   e2e:

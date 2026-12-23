@@ -10,7 +10,8 @@ builds:
     goarch:
       - amd64
       - arm64
-    main: ./cmd/sc/main.go
+    # the package, not main.go: a file path compiles that file alone
+    main: ./cmd/sc
     binary: sc
     ldflags: -s -w -X github.com/uvasoftware/scanii-cli/internal/buildinfo.version={{.Version}} -X github.com/uvasoftware/scanii-cli/internal/buildinfo.date={{.Date}}
 
