@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.15.0] — 2026-12-23
+
 ### Added
 
 - `--json`, or `-j`, on every command that has a result: one JSON object on stdout, errors included, and everything else on stderr. Scans list every file with what came of it, so that a file that wasn't scanned can't be taken for one without findings. The README documents the fields, which only change with a major version (#112).
