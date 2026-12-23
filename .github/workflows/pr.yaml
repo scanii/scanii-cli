@@ -72,7 +72,7 @@ jobs:
 
       - run: make test/ci
 
-  # Everything goreleaser.yaml does on a tag except publishing: binaries for every platform, archives
+  # What goreleaser.yaml builds on a tag, without validating the tag or publishing: binaries, archives
   # and the container image. Without it, a broken .goreleaser.yaml shows only once a tag is pushed.
   release-build:
     name: release build
