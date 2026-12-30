@@ -344,11 +344,29 @@ func prepareScanRoot(input string) (scanRoot, error) {
 }
 
 func resolvePath(path string) (string, error) {
+	if !filepath.IsAbs(path) && filepath.VolumeName(path) == "" {
+		cwd, err := physicalWorkingDirectory()
+		if err != nil {
+			return "", err
+		}
+		if !os.IsPathSeparator(cwd[len(cwd)-1]) {
+			cwd += string(filepath.Separator)
+		}
+		path = cwd + path
+	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", err
 	}
 	return filepath.Abs(resolved)
+}
+
+func physicalWorkingDirectory() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(cwd)
 }
 
 func validateReadableFile(path string, info os.FileInfo) error {
@@ -459,6 +477,13 @@ func caseSuggestion(path string) string {
 			continue
 		}
 		if part == ".." {
+			if current == "." {
+				cwd, err := physicalWorkingDirectory()
+				if err != nil {
+					return ""
+				}
+				current = cwd
+			}
 			resolved, err := filepath.EvalSymlinks(current)
 			if err != nil {
 				return ""

@@ -505,6 +505,107 @@ func TestCaseSuggestionPreservesSymlinkParentSemantics(t *testing.T) {
 	}
 }
 
+func TestCaseSuggestionPreservesParentRelativePaths(t *testing.T) {
+	for _, levels := range []int{1, 2} {
+		t.Run(fmt.Sprintf("levels=%d", levels), func(t *testing.T) {
+			base := t.TempDir()
+			cwd := filepath.Join(base, "work", "current")
+			if err := os.MkdirAll(cwd, 0700); err != nil {
+				t.Fatal(err)
+			}
+			actualParent := filepath.Join(base, "work")
+			if levels == 2 {
+				actualParent = base
+			}
+			actualDir := filepath.Join(actualParent, "Downloads")
+			decoyDir := filepath.Join(cwd, "Downloads")
+			for _, dir := range []string{actualDir, decoyDir} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			actualFile := filepath.Join(actualDir, "File.txt")
+			decoyFile := filepath.Join(decoyDir, "File.txt")
+			for _, file := range []string{actualFile, decoyFile} {
+				if err := os.WriteFile(file, []byte(file), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			t.Chdir(cwd)
+			t.Setenv("PWD", cwd)
+			sep := string(filepath.Separator)
+			input := strings.Repeat(".."+sep, levels) + "downloads" + sep + "file.txt"
+			if _, err := os.Stat(input); err == nil {
+				t.Skip("filesystem is case-insensitive")
+			}
+			suggestion := caseSuggestion(input)
+			if suggestion == "" {
+				t.Fatal("expected a case-correction suggestion")
+			}
+			suggestedInfo, err := os.Stat(suggestion)
+			if err != nil {
+				t.Fatalf("suggestion %q is not an existing path: %v", suggestion, err)
+			}
+			actualInfo, err := os.Stat(actualFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoyInfo, err := os.Stat(decoyFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(suggestedInfo, actualInfo) || os.SameFile(suggestedInfo, decoyInfo) {
+				t.Fatalf("suggestion %q does not identify the %d-level parent-relative target", suggestion, levels)
+			}
+		})
+	}
+}
+
+func TestPrepareScanRootRelativePathFromSymlinkedWorkingDirectory(t *testing.T) {
+	base := t.TempDir()
+	physicalCwd := filepath.Join(base, "physical", "work", "sub")
+	logicalDir := filepath.Join(base, "logical")
+	logicalCwd := filepath.Join(logicalDir, "cwd")
+	for _, dir := range []string{physicalCwd, logicalDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(physicalCwd, logicalCwd); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	actualFile := filepath.Join(base, "physical", "work", "target.txt")
+	decoyFile := filepath.Join(logicalDir, "target.txt")
+	for _, file := range []string{actualFile, decoyFile} {
+		if err := os.WriteFile(file, []byte(file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Chdir(logicalCwd)
+	t.Setenv("PWD", logicalCwd)
+	root, err := prepareScanRoot(filepath.Join("..", "target.txt"))
+	if err != nil {
+		t.Fatalf("valid parent-relative path was rejected: %v", err)
+	}
+	resolvedInfo, err := os.Stat(root.walkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualInfo, err := os.Stat(actualFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoyInfo, err := os.Stat(decoyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(resolvedInfo, actualInfo) || os.SameFile(resolvedInfo, decoyInfo) {
+		t.Fatalf("resolved parent-relative path to %q instead of the physical cwd's parent target", root.walkPath)
+	}
+}
+
 func TestPrepareScanRootEmptyPath(t *testing.T) {
 	_, err := prepareScanRoot("")
 	if err == nil {
