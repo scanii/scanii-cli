@@ -179,6 +179,35 @@ func TestConfigPath(t *testing.T) {
 	}
 }
 
+func TestConfigPathRejectsEmptyAndTraversalNames(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../outside", `..\outside`, "nested/name"} {
+		if path, err := ConfigPath(name); err == nil {
+			t.Errorf("ConfigPath(%q) = %q, want an error", name, path)
+		}
+	}
+}
+
+func TestLoadNullProfile(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	path, err := ConfigPath("null-profile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("null"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Load("null-profile"); err == nil || !strings.Contains(err.Error(), "contains null") {
+		t.Fatalf("Load(null-profile) error = %v, want a null profile error", err)
+	}
+}
+
 func TestSaveConfigSetsCreatedAtTime(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)

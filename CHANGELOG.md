@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- `sc files process` and `sc files async` accept multiple paths, deduplicate them, and include all results in JSON output (#130).
+
+### Fixed
+
+- Malformed `null` profiles no longer panic; empty and path-containing names are rejected, and suggested commands quote names with spaces. Region selection drops pending pasted input, stopped commands explain Ctrl+C/SIGTERM, and the gops debug listener is no longer opened by default (#126).
+
 ## [1.15.1] — 2026-12-23
 
 ### Fixed

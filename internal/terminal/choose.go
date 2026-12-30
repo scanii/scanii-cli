@@ -42,6 +42,10 @@ func Choose(question string, choices []Choice) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := discardInput(in); err != nil {
+		restore()
+		return 0, err
+	}
 	defer restore()
 	return choose(in, stdout, getTerminalWidth(), question, choices)
 }

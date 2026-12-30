@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/google/gops/agent"
 	"github.com/spf13/cobra"
 	"github.com/uvasoftware/scanii-cli/internal/buildinfo"
 	"github.com/uvasoftware/scanii-cli/internal/cli"
@@ -74,9 +73,6 @@ func rootCommand() *cobra.Command {
 			}
 
 			exitOnSignals(cmd.CommandPath() == "sc server")
-			if err := agent.Listen(agent.Options{}); err != nil {
-				panic(err)
-			}
 			return nil
 		},
 	}

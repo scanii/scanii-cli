@@ -6,10 +6,8 @@ import (
 	"bytes"
 	"net"
 	"net/http"
-	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -64,12 +62,13 @@ func TestStoppedScanFails(t *testing.T) {
 				if code := cmd.ProcessState.ExitCode(); code != want {
 					t.Errorf("%s: want exit code %d:\n%s", cmd.ProcessState, want, stdout.String()+stderr.String())
 				}
+				if sig == syscall.SIGINT || sig == syscall.SIGTERM {
+					if !strings.Contains(stderr.String(), "Stopped by "+signalName(sig)+".") {
+						t.Errorf("missing stop reason for %s:\n%s", sig, stderr.String())
+					}
+				}
 				if strings.HasSuffix(args, "json") && stdout.Len() > 0 {
 					t.Errorf("a stopped scan printed a result:\n%s", stdout.String())
-				}
-				// the agent leaves a file behind when it is not closed
-				if _, err := os.Stat(filepath.Join(c.home, "gops", strconv.Itoa(cmd.Process.Pid))); !os.IsNotExist(err) {
-					t.Errorf("the gops agent was not closed: %v", err)
 				}
 			})
 		}
@@ -86,6 +85,8 @@ func TestStoppedServerSucceeds(t *testing.T) {
 	_ = l.Close()
 
 	cmd := newCLI(t).command(t, "server", "--address", address)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -103,5 +104,8 @@ func TestStoppedServerSucceeds(t *testing.T) {
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Errorf("want exit code 0: %s", err)
+	}
+	if !strings.Contains(stderr.String(), "Stopped by SIGTERM.") {
+		t.Errorf("missing stop reason:\n%s", stderr.String())
 	}
 }

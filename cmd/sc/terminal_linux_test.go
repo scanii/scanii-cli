@@ -259,6 +259,23 @@ func TestSetupCanceledInTheList(t *testing.T) {
 	contains(t, out, "--endpoint api-us1.scanii.com --credentials KEY:SECRET")
 }
 
+func TestPastedSecondLineDoesNotPickARegion(t *testing.T) {
+	c := newCLI(t)
+	s := c.session(t, nil, [][2]string{
+		{"> ", "mykey:topsecret\r\n"},
+		{"Enter to pick", "SIGTERM"},
+	}, "profile", "create")
+	if s.code != 1 {
+		t.Errorf("exit code %d, want 1", s.code)
+	}
+	if strings.Contains(s.out, "Which region should process your files? us1, Virginia, United States") {
+		t.Errorf("the pasted second line selected the first region:\n%s", s.out)
+	}
+	if !strings.Contains(s.out, "Which region should process your files?") {
+		t.Errorf("the region list was not shown:\n%s", s.out)
+	}
+}
+
 // Whatever way setup ends, the terminal has to show what is typed afterwards.
 func TestSetupRestoresTheTerminal(t *testing.T) {
 	c := newCLI(t)

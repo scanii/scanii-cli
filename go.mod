@@ -5,7 +5,6 @@ go 1.27.3
 require (
 	github.com/gabriel-vasile/mimetype v1.4.13
 	github.com/go-chi/httplog/v2 v2.1.1
-	github.com/google/gops v0.3.29
 	github.com/google/uuid v1.6.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
