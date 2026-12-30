@@ -496,6 +496,72 @@ func TestPrepareScanRootSuggestsCaseCorrection(t *testing.T) {
 	}
 }
 
+func TestMissingPathErrorPreservesLiteralTildeDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("tilde expansion is a Unix shell behavior")
+	}
+	base := t.TempDir()
+	cwd := filepath.Join(base, "work")
+	home := filepath.Join(base, "home")
+	localDir := filepath.Join(cwd, "~", "Downloads")
+	homeDir := filepath.Join(home, "Downloads")
+	for _, dir := range []string{localDir, homeDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	localFile := filepath.Join(localDir, "File.txt")
+	homeFile := filepath.Join(homeDir, "File.txt")
+	for _, file := range []string{localFile, homeFile} {
+		if err := os.WriteFile(file, []byte(file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("HOME", home)
+	t.Chdir(cwd)
+	t.Setenv("PWD", cwd)
+	sep := string(filepath.Separator)
+	input := strings.Join([]string{".", "~", "downloads", "file.txt"}, sep)
+	if _, err := os.Stat(input); err == nil {
+		t.Skip("filesystem is case-insensitive")
+	}
+	_, err := prepareScanRoot(input)
+	if err == nil {
+		t.Fatal("expected a missing path error")
+	}
+	const marker = "Did you mean "
+	message := err.Error()
+	start := strings.LastIndex(message, marker)
+	if start < 0 {
+		t.Fatalf("case suggestion missing from %q", message)
+	}
+	suggestion := strings.TrimSuffix(message[start+len(marker):], "?")
+	if !strings.HasPrefix(suggestion, "."+sep+"~"+sep) {
+		t.Fatalf("literal tilde suggestion lost its ./ prefix: %q", suggestion)
+	}
+
+	shellPath := suggestion
+	if strings.HasPrefix(shellPath, "~"+sep) {
+		shellPath = filepath.Join(home, strings.TrimPrefix(shellPath, "~"+sep))
+	}
+	suggestedInfo, err := os.Stat(shellPath)
+	if err != nil {
+		t.Fatalf("suggestion %q does not resolve: %v", suggestion, err)
+	}
+	localInfo, err := os.Stat(localFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeInfo, err := os.Stat(homeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(suggestedInfo, localInfo) || os.SameFile(suggestedInfo, homeInfo) {
+		t.Fatalf("suggestion %q resolves to the home target instead of the local literal-tilde target", suggestion)
+	}
+}
+
 func TestCaseSuggestionPreservesSymlinkParentSemantics(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "real", "sub")

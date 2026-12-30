@@ -563,6 +563,9 @@ func caseSuggestion(path string) string {
 			if err != nil {
 				return ""
 			}
+			if strings.HasPrefix(suggestion, "~") {
+				suggestion = "." + string(filepath.Separator) + suggestion
+			}
 			return suggestion
 		}
 		return filepath.Clean(current)
