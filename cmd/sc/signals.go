@@ -1,19 +1,16 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"github.com/google/gops/agent"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
-// exitOnSignals ends sc on a signal, and cleans up after it. The gops agent has a
-// handler of its own, which would not give the terminal back, and exits 0 on
-// SIGTERM: that makes a scan that was stopped halfway look like one that finished.
-// Only a command that runs until it is stopped, as the server does, has nothing
-// left undone then.
+// exitOnSignals ends sc on a signal and cleans up after it. Only a command that
+// runs until it is stopped, as the server does, has nothing left undone then.
 func exitOnSignals(untilStopped bool) {
 	signals := []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT}
 	// nohup ignores it, and asking for it would undo that
@@ -25,7 +22,7 @@ func exitOnSignals(untilStopped bool) {
 	go func() {
 		sig := <-c
 		terminal.RestoreForExit()
-		agent.Close()
+		fmt.Fprintf(os.Stderr, "Stopped by %s.\n", signalName(sig))
 		switch {
 		case sig == syscall.SIGTERM && untilStopped:
 			os.Exit(0)
@@ -35,4 +32,19 @@ func exitOnSignals(untilStopped bool) {
 			os.Exit(1)
 		}
 	}()
+}
+
+func signalName(sig os.Signal) string {
+	switch sig {
+	case syscall.SIGINT:
+		return "SIGINT"
+	case syscall.SIGTERM:
+		return "SIGTERM"
+	case syscall.SIGQUIT:
+		return "SIGQUIT"
+	case syscall.SIGHUP:
+		return "SIGHUP"
+	default:
+		return sig.String()
+	}
 }

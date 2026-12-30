@@ -705,7 +705,7 @@ func TestControlCharactersInLogsAndHints(t *testing.T) {
 	r := c.run(t, "profile", "create", name, "--endpoint", endpoint, "--credentials", "key:secret")
 	r.mustSucceed(t)
 	lacks(t, r.stdout+r.stderr, "\x1b")
-	contains(t, r.stdout, "sc -p a?[2Jb ping")
+	contains(t, r.stdout, "sc -p 'a?[2Jb' ping")
 	writeFile(t, filepath.Join(c.home, "evil", name+".txt"), "good")
 	// the emulator refuses the name, which is as good a reason as any to print it
 	r = c.run(t, "-v", "files", "process", "evil")

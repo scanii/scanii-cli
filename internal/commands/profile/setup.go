@@ -78,7 +78,7 @@ func (c *Profile) Place() PlaceJSON {
 func setUp(ctx context.Context, name string) error {
 	if !terminal.CanAsk() {
 		return terminal.NewMessage("this asks questions, and there's no terminal to ask them in. To save a key without questions, run:").
-			Line(2, terminal.Command(CreateHint(name)+" --endpoint api-us1.scanii.com --credentials KEY:SECRET"))
+			Line(2, terminal.Command(createHint(name, "--endpoint api-us1.scanii.com --credentials KEY:SECRET")))
 	}
 	config := &Profile{}
 

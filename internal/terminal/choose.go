@@ -18,7 +18,7 @@ type Choice struct {
 	Row, Answer string
 }
 
-const chooseHint = "Up and down arrows to move, Enter to pick"
+const chooseHint = "Use up/down arrows to select, Enter to pick"
 
 var errCanceled = errors.New("canceled")
 
@@ -40,6 +40,10 @@ func Choose(question string, choices []Choice) (int, error) {
 	}
 	restore, err := makeRaw(in)
 	if err != nil {
+		return 0, err
+	}
+	if err := discardInput(in); err != nil {
+		restore()
 		return 0, err
 	}
 	defer restore()
@@ -73,6 +77,7 @@ func choose(in io.Reader, out io.Writer, width int, question string, choices []C
 	erase := func() { _, _ = fmt.Fprintf(out, "\r\033[%dA\033[J", height) }
 
 	current := 0
+	moved := false
 	draw(current)
 	keys := bufio.NewReader(in)
 	for {
@@ -87,13 +92,18 @@ func choose(in io.Reader, out io.Writer, width int, question string, choices []C
 		}
 		switch k {
 		case keyEnter:
+			if !moved {
+				continue
+			}
 			erase()
 			_, _ = io.WriteString(out, question+" "+Strong(choices[current].Answer)+"\r\n")
 			return current, nil
 		case keyUp:
 			current = (current + len(choices) - 1) % len(choices)
+			moved = true
 		case keyDown:
 			current = (current + 1) % len(choices)
+			moved = true
 		default:
 			continue
 		}

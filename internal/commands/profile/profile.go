@@ -49,11 +49,14 @@ func createCommand() *cobra.Command {
 			if len(args) > 0 {
 				name = args[0]
 			}
+			if err := validateProfileName(name); err != nil {
+				return err
+			}
 
 			if endpoint == "" && credentials == "" {
 				if terminal.IsJSON() {
 					return terminal.NewMessage("this asks questions, which JSON output has no place for. To save a key without questions, run:").
-						Line(2, terminal.Command(CreateHint(name)+" --endpoint api-us1.scanii.com --credentials KEY:SECRET --json"))
+						Line(2, terminal.Command(createHint(name, "--endpoint api-us1.scanii.com --credentials KEY:SECRET --json")))
 				}
 				return setUp(cmd.Context(), name)
 			}
@@ -196,15 +199,45 @@ func CommandFor(name, args string) string {
 	if name == DefaultProfileName {
 		return "sc " + args
 	}
-	return fmt.Sprintf("sc -p %s %s", terminal.Clean(name), args)
+	nameArg := terminal.Clean(name)
+	if strings.HasPrefix(nameArg, "-") {
+		return fmt.Sprintf("sc --profile=%s %s", shellQuote(nameArg), args)
+	}
+	return fmt.Sprintf("sc -p %s %s", shellQuote(nameArg), args)
 }
 
 // CreateHint is the command that creates, or saves again, the named profile.
 func CreateHint(name string) string {
-	if name == DefaultProfileName {
-		return "sc profile create"
+	return createHint(name, "")
+}
+
+func createHint(name, options string) string {
+	command := "sc profile create"
+	if options != "" {
+		command += " " + options
 	}
-	return "sc profile create " + terminal.Clean(name)
+	if name == DefaultProfileName {
+		return command
+	}
+	nameArg := terminal.Clean(name)
+	if strings.HasPrefix(nameArg, "-") {
+		return command + " -- " + shellQuote(nameArg)
+	}
+	command = "sc profile create " + shellQuote(nameArg)
+	if options != "" {
+		command += " " + options
+	}
+	return command
+}
+
+func shellQuote(s string) string {
+	if s != "" && strings.IndexFunc(s, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || strings.ContainsRune("._-", r))
+	}) == -1 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
 // Profile represents a CLI profile's settings.
@@ -323,11 +356,25 @@ func ConfigDir() (string, error) {
 
 // ConfigPath returns the full path to a profile's JSON file.
 func ConfigPath(profileName string) (string, error) {
+	if (profileName != "" && filepath.Base(profileName) != profileName) || filepath.VolumeName(profileName) != "" {
+		return "", terminal.NewMessage("profile names can't contain path separators.")
+	}
 	dir, err := ConfigDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(dir, profileName+".json"), nil
+}
+
+func validateProfileName(profileName string) error {
+	if profileName == "" {
+		return terminal.NewMessage("profile names can't be empty.")
+	}
+	if profileName == "." || profileName == ".." ||
+		filepath.Base(profileName) != profileName || filepath.VolumeName(profileName) != "" {
+		return terminal.NewMessage("profile names can't contain path separators.")
+	}
+	return nil
 }
 
 // EnsureConfigDir creates the config directory if it does not exist.
@@ -371,12 +418,18 @@ func Load(profileName string) (*Profile, error) {
 	if err != nil {
 		return nil, err
 	}
+	if config == nil {
+		return nil, fmt.Errorf("profile file contains null")
+	}
 
 	return config, nil
 }
 
 // save writes a profile to disk, setting the CreatedAt timestamp.
 func save(profileName string, config *Profile) error {
+	if err := validateProfileName(profileName); err != nil {
+		return err
+	}
 	config.CreatedAt = time.Now()
 
 	if err := EnsureConfigDir(); err != nil {

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -239,6 +240,112 @@ func TestProfileCreateWithoutAName(t *testing.T) {
 	r := c.run(t, "profile", "list", "default")
 	r.mustSucceed(t)
 	contains(t, r.stdout, "api-us1.scanii.com", "mykey")
+}
+
+func TestProfileCreateRejectsEmptyAndTraversalNames(t *testing.T) {
+	c := newCLI(t)
+	for _, name := range []string{"", "../outside"} {
+		r := c.run(t, "profile", "create", name, "--endpoint", "api-us1.scanii.com", "--credentials", "key:secret")
+		r.mustFail(t)
+		contains(t, r.stderr, "profile names can't")
+	}
+
+	for _, path := range []string{
+		filepath.Join(c.home, ".config", "scanii-cli", ".json"),
+		filepath.Join(c.home, ".config", "outside.json"),
+	} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("invalid profile created %q: %v", path, err)
+		}
+	}
+}
+
+func TestOddProfileNamesCanStillBeListedAndDeleted(t *testing.T) {
+	c := newCLI(t)
+	c.createProfile(t, "", "api-us1.scanii.com", "key:secret")
+	c.createProfile(t, "qa team", "api-eu1.scanii.com", "key:secret")
+
+	r := c.run(t, "profile", "list")
+	r.mustSucceed(t)
+	contains(t, r.stdout, "sc -p 'qa team' ping")
+
+	r = c.run(t, "-p", "missing name", "ping")
+	r.mustFail(t)
+	contains(t, r.stderr, "sc profile create 'missing name'")
+
+	r = c.run(t, "profile", "list", "qa team")
+	r.mustSucceed(t)
+	contains(t, r.stdout, "qa team", "api-eu1.scanii.com")
+
+	r = c.run(t, "profile", "delete", "qa team")
+	r.mustSucceed(t)
+	r = c.run(t, "profile", "list", "qa team")
+	r.mustFail(t)
+}
+
+func TestLegacyProfileNamesCanStillBeLoadedListedAndDeleted(t *testing.T) {
+	c := newCLI(t)
+	names := []string{"", ".", ".."}
+	if runtime.GOOS != "windows" {
+		names = append(names, `odd\name`)
+	}
+	profileDir := filepath.Join(c.home, ".config", "scanii-cli")
+	for _, name := range names {
+		writeFile(t, filepath.Join(profileDir, name+".json"),
+			`{"endpoint":"api-us1.scanii.com","credentials":"key:secret"}`)
+	}
+
+	r := c.run(t, "profile", "list")
+	r.mustSucceed(t)
+	contains(t, r.stdout, "Profiles", "us1, Virginia, United States")
+	for _, name := range names {
+		r = c.run(t, "profile", "list", name)
+		r.mustSucceed(t)
+		r = c.run(t, "profile", "delete", name)
+		r.mustSucceed(t)
+		if _, err := os.Stat(filepath.Join(profileDir, name+".json")); !os.IsNotExist(err) {
+			t.Errorf("legacy profile %q was not deleted: %v", name, err)
+		}
+	}
+}
+
+func TestLeadingHyphenProfileHintsAreCopyable(t *testing.T) {
+	c := newCLI(t)
+	endpoint := testutil.StartServer().Endpoint
+	r := c.run(t, "--profile=-qa", "ping")
+	r.mustFail(t)
+	contains(t, r.stderr, "sc profile create -- -qa")
+
+	r = c.run(t, "profile", "create", "--", "-qa")
+	r.mustFail(t)
+	contains(t, r.stderr, "this asks questions", "sc profile create --endpoint api-us1.scanii.com --credentials KEY:SECRET -- -qa")
+
+	c.createProfile(t, "", endpoint, "key:secret")
+	r = c.run(t, "profile", "create", "--endpoint", endpoint, "--credentials", "key:secret", "--", "-qa")
+	r.mustSucceed(t)
+	r = c.run(t, "profile", "list")
+	r.mustSucceed(t)
+	contains(t, r.stdout, "sc --profile=-qa ping")
+	c.run(t, "--profile=-qa", "ping").mustSucceed(t)
+}
+
+func TestProfileListReportsNullProfileWithoutPanicking(t *testing.T) {
+	c := newCLI(t)
+	writeFile(t, filepath.Join(c.home, ".config", "scanii-cli", "broken.json"), "null")
+
+	r := c.run(t, "profile", "list")
+	r.mustSucceed(t)
+	contains(t, r.stdout, "can't read the broken profile: profile file contains null")
+	lacks(t, r.stdout+r.stderr, "panic", "goroutine")
+}
+
+func TestGopsAgentIsNotStartedByDefault(t *testing.T) {
+	c := newCLI(t)
+	r := c.run(t, "ping")
+	r.mustFail(t)
+	if _, err := os.Stat(filepath.Join(c.home, "gops")); !os.IsNotExist(err) {
+		t.Errorf("gops agent config directory exists: %v", err)
+	}
 }
 
 func TestProfileListHidesTheSecret(t *testing.T) {

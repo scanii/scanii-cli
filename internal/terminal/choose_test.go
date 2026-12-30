@@ -17,9 +17,10 @@ func TestChoose(t *testing.T) {
 		name, keys string
 		want       int
 	}{
-		{"enter", "\r", 0},
+		{"enter needs an intentional selection", "\r" + down + "\r", 1},
+		{"move away and back to pick the first", down + up + "\r", 0},
 		{"the rest of a pasted line", "\n" + "\x1b[B\r", 1},
-		{"esc before enter", "\x1b\r", 0},
+		{"esc before enter", "\x1b" + down + "\r", 1},
 		{"down", down + "\r", 1},
 		{"down and up", down + down + up + "\r", 1},
 		{"up from the first", up + "\r", 2},
