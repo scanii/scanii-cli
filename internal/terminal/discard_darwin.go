@@ -9,5 +9,5 @@ import (
 )
 
 func discardInput(in *os.File) error {
-	return unix.IoctlSetInt(int(in.Fd()), unix.TIOCFLUSH, unix.TCIFLUSH)
+	return unix.IoctlSetPointerInt(int(in.Fd()), unix.TIOCFLUSH, unix.TCIFLUSH)
 }
