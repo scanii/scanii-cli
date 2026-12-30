@@ -311,6 +311,24 @@ func TestExpandHomePath(t *testing.T) {
 	}
 }
 
+func TestExpandHomePathPreservesUnixBackslashFilename(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("backslashes are path separators on Windows")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := expandHomePath("~/" + `\leading`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, `\leading`)
+	if got != want {
+		t.Fatalf("expanded a valid leading backslash away: got %q, want %q", got, want)
+	}
+}
+
 func TestExpandHomePreservesSymlinkParentComponents(t *testing.T) {
 	base := t.TempDir()
 	if runtime.GOOS == "windows" {
@@ -632,6 +650,21 @@ func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
 	if resolved != actual {
 		t.Fatalf("resolved %q to %q, want %q", input, resolved, actual)
 	}
+	root, err := prepareScanRoot(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualInfo, err := os.Stat(actual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedInfo, err := os.Stat(root.walkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(actualInfo, resolvedInfo) {
+		t.Fatalf("resolved scan root %q does not identify %q", root.walkPath, actual)
+	}
 	report, err := scan(context.Background(), p, scanOptions{paths: []string{input}, concurrency: 1, async: true})
 	if err != nil {
 		t.Fatal(err)
@@ -642,9 +675,24 @@ func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
 	if !bytes.Contains(body.Bytes(), []byte("right-content")) || bytes.Contains(body.Bytes(), []byte("wrong-content")) {
 		t.Fatalf("uploaded the wrong path content: %q", body.String())
 	}
-	wantPath := filepath.Join(input, "file.txt")
+	wantPath := input + string(filepath.Separator) + "file.txt"
 	if len(report.sent) != 1 || report.sent[0].path != wantPath {
-		t.Fatalf("reported paths %+v, want %q", report.sent, wantPath)
+		t.Fatalf("reported paths %+v, want the path identifying the uploaded file %q", report.sent, wantPath)
+	}
+	reportedInfo, err := os.Stat(report.sent[0].path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadedInfo, err := os.Stat(filepath.Join(actual, "file.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(reportedInfo, uploadedInfo) {
+		t.Fatalf("reported path %q identifies a different file than the uploaded file", report.sent[0].path)
+	}
+	jsonRecord := newFileJSON(&report.sent[0], outcomePending)
+	if jsonRecord.Path == nil || *jsonRecord.Path != wantPath {
+		t.Fatalf("JSON path is %+v, want %q", jsonRecord.Path, wantPath)
 	}
 }
 
@@ -741,6 +789,67 @@ func TestScanPreservesLegacySingleDirectoryJSONPath(t *testing.T) {
 	want := filepath.Join(input, "file.txt")
 	if len(report.sent) != 1 || report.sent[0].path != want {
 		t.Fatalf("reported paths %+v, want legacy path %q", report.sent, want)
+	}
+}
+
+func TestScanArchiveLabelIdentifiesUploadedArchive(t *testing.T) {
+	var body bytes.Buffer
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(&body, r.Body)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+	base := t.TempDir()
+	actual := filepath.Join(base, "real", "folder")
+	decoy := filepath.Join(base, "folder")
+	if err := os.MkdirAll(filepath.Join(base, "real", "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(actual, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(decoy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	actualArchive := filepath.Join(actual, "sample.zip")
+	decoyArchive := filepath.Join(decoy, "sample.zip")
+	writeZip(t, actualArchive, zipEntry{name: "entry.txt", content: []byte("actual-archive"), method: zip.AES256Encryption})
+	writeZip(t, decoyArchive, zipEntry{name: "entry.txt", content: []byte("decoy-archive"), method: zip.AES256Encryption})
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Join(base, "real", "sub"), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	input := base + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "folder"
+
+	report, err := scan(context.Background(), p, scanOptions{
+		paths:       []string{input},
+		concurrency: 1,
+		async:       true,
+		archive:     testArchiveOptions(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body.Bytes(), []byte("actual-archive")) || bytes.Contains(body.Bytes(), []byte("decoy-archive")) {
+		t.Fatalf("uploaded the wrong archive entry content: %q", body.String())
+	}
+	wantPath := input + string(filepath.Separator) + "sample.zip!entry.txt"
+	if len(report.sent) != 1 || report.sent[0].path != wantPath {
+		t.Fatalf("archive result paths %+v, want %q", report.sent, wantPath)
+	}
+	reportedInfo, err := os.Stat(report.sent[0].path[:strings.Index(report.sent[0].path, "!")])
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualInfo, err := os.Stat(actualArchive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(reportedInfo, actualInfo) {
+		t.Fatalf("archive label %q identifies the decoy archive, not the uploaded one", report.sent[0].path)
 	}
 }
 

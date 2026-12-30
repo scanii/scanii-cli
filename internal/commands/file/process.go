@@ -272,10 +272,11 @@ func process(ctx context.Context, opts scanOptions) error {
 }
 
 type scanRoot struct {
-	path     string
-	walkPath string
-	info     os.FileInfo
-	folder   bool
+	path         string
+	walkPath     string
+	info         os.FileInfo
+	folder       bool
+	preservePath bool
 }
 
 func (r scanRoot) displayPath(actual string) string {
@@ -286,7 +287,13 @@ func (r scanRoot) displayPath(actual string) string {
 	if err != nil || rel == "." {
 		return r.path
 	}
-	return filepath.Join(r.path, rel)
+	if !r.preservePath {
+		return filepath.Join(r.path, rel)
+	}
+	if len(r.path) > 0 && os.IsPathSeparator(r.path[len(r.path)-1]) {
+		return r.path + rel
+	}
+	return r.path + string(filepath.Separator) + rel
 }
 
 func prepareScanRoot(input string) (scanRoot, error) {
@@ -315,7 +322,19 @@ func prepareScanRoot(input string) (scanRoot, error) {
 	if err != nil {
 		return scanRoot{}, fmt.Errorf("can't resolve %s: %w", path, err)
 	}
-	return scanRoot{path: path, walkPath: walkPath, info: info, folder: info.IsDir()}, nil
+	resolvedInfo, err := os.Stat(walkPath)
+	if err != nil {
+		return scanRoot{}, fmt.Errorf("can't inspect resolved path %s: %w", walkPath, err)
+	}
+	if !os.SameFile(info, resolvedInfo) {
+		return scanRoot{}, fmt.Errorf("resolved path %s does not identify %s", walkPath, path)
+	}
+	preservePath := false
+	if info.IsDir() {
+		cleanedInfo, err := os.Stat(filepath.Clean(path))
+		preservePath = err != nil || !os.SameFile(info, cleanedInfo)
+	}
+	return scanRoot{path: path, walkPath: walkPath, info: info, folder: info.IsDir(), preservePath: preservePath}, nil
 }
 
 func resolvePath(path string) (string, error) {
@@ -464,7 +483,10 @@ func expandHomePath(path string) (string, error) {
 	if path == "~" {
 		return home, nil
 	}
-	rest := strings.TrimLeft(path[2:], `/\`)
+	rest := path[2:]
+	for len(rest) > 0 && os.IsPathSeparator(rest[0]) {
+		rest = rest[1:]
+	}
 	if rest == "" {
 		return home, nil
 	}
