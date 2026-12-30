@@ -4,7 +4,7 @@
 
 ### Added
 
-- `sc files process` and `sc files async` accept multiple paths, deduplicate them, and include all results in JSON output (#130).
+- `sc files process` and `sc files async` accept multiple paths, deduplicate them, and include all results in JSON output (#130, #132).
 
 ### Fixed
 
