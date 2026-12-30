@@ -1,8 +1,10 @@
 package file
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -377,9 +379,20 @@ func TestScanMultiplePathsDeduplicatesAndPreflights(t *testing.T) {
 	if err := os.Symlink(first, alias); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
+	hardlink := filepath.Join(dir, "first-hardlink.txt")
+	if err := os.Link(first, hardlink); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	paths := []string{first, dir, alias, hardlink, second}
+	caseVariant := filepath.Join(dir, strings.ToUpper(filepath.Base(first)))
+	if variantInfo, err := os.Stat(caseVariant); err == nil {
+		if firstInfo, err := os.Stat(first); err == nil && os.SameFile(variantInfo, firstInfo) {
+			paths = append(paths, caseVariant)
+		}
+	}
 
 	report, err := scan(context.Background(), p, scanOptions{
-		paths:       []string{first, dir, alias, second},
+		paths:       paths,
 		concurrency: 1,
 		async:       true,
 	})
@@ -405,6 +418,190 @@ func TestScanMultiplePathsDeduplicatesAndPreflights(t *testing.T) {
 	}
 	if got := requests.Load(); got != 0 {
 		t.Fatalf("sent %d requests before rejecting the missing path", got)
+	}
+}
+
+func TestScanPreflightsBrokenAndCyclicLinks(t *testing.T) {
+	for _, linkKind := range []string{"broken", "cyclic"} {
+		for _, async := range []bool{false, true} {
+			for _, withArchivePassword := range []bool{false, true} {
+				name := fmt.Sprintf("%s/async=%t/archive-password=%t", linkKind, async, withArchivePassword)
+				t.Run(name, func(t *testing.T) {
+					var requests atomic.Int32
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						_, _ = io.Copy(io.Discard, r.Body)
+						requests.Add(1)
+						w.WriteHeader(http.StatusAccepted)
+						_, _ = io.WriteString(w, `{"id":"abc"}`)
+					}))
+					defer server.Close()
+					p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+					dir := t.TempDir()
+					writeZip(t, filepath.Join(dir, "valid.zip"), zipEntry{name: "entry.txt", content: []byte("valid"), method: zip.AES256Encryption})
+					link := filepath.Join(dir, linkKind+"-link")
+					target := filepath.Join(dir, "does-not-exist")
+					if linkKind == "cyclic" {
+						target = link
+					}
+					if err := os.Symlink(target, link); err != nil {
+						t.Skipf("symlinks unavailable: %v", err)
+					}
+
+					opts := scanOptions{path: dir, concurrency: 1, async: async}
+					if withArchivePassword {
+						opts.archive = testArchiveOptions()
+					}
+					_, err := scan(context.Background(), p, opts)
+					if err == nil {
+						t.Fatal("expected preflight to reject the unreadable symbolic link")
+					}
+					if got := requests.Load(); got != 0 {
+						t.Fatalf("sent %d requests before preflight rejected the link", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestScanPreflightsUnreadableFiles(t *testing.T) {
+	for _, async := range []bool{false, true} {
+		for _, withArchivePassword := range []bool{false, true} {
+			name := fmt.Sprintf("async=%t/archive-password=%t", async, withArchivePassword)
+			t.Run(name, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					requests.Add(1)
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = io.WriteString(w, `{"id":"abc"}`)
+				}))
+				defer server.Close()
+				p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+				dir := t.TempDir()
+				writeZip(t, filepath.Join(dir, "valid.zip"), zipEntry{name: "entry.txt", content: []byte("valid"), method: zip.AES256Encryption})
+				unreadable := filepath.Join(dir, "unreadable.txt")
+				if err := os.WriteFile(unreadable, []byte("unreadable"), 0000); err != nil {
+					t.Fatal(err)
+				}
+				file, err := os.Open(unreadable)
+				if err == nil {
+					_ = file.Close()
+					t.Skip("the current user can read mode-000 files")
+				}
+
+				opts := scanOptions{path: dir, concurrency: 1, async: async}
+				if withArchivePassword {
+					opts.archive = testArchiveOptions()
+				}
+				_, err = scan(context.Background(), p, opts)
+				if err == nil {
+					t.Fatal("expected preflight to reject the unreadable file")
+				}
+				if got := requests.Load(); got != 0 {
+					t.Fatalf("sent %d requests before preflight rejected the file", got)
+				}
+			})
+		}
+	}
+}
+
+func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
+	var body bytes.Buffer
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(&body, r.Body)
+		requests.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+	base := t.TempDir()
+	target := filepath.Join(base, "real", "sub")
+	actual := filepath.Join(base, "real", "folder")
+	decoy := filepath.Join(base, "folder")
+	for _, dir := range []string{target, actual, decoy} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(actual, "file.txt"), []byte("right-content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoy, "file.txt"), []byte("wrong-content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	input := base + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "folder"
+
+	resolved, err := resolvePath(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != actual {
+		t.Fatalf("resolved %q to %q, want %q", input, resolved, actual)
+	}
+	report, err := scan(context.Background(), p, scanOptions{paths: []string{input}, concurrency: 1, async: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("sent %d requests, want 1", got)
+	}
+	if !bytes.Contains(body.Bytes(), []byte("right-content")) || bytes.Contains(body.Bytes(), []byte("wrong-content")) {
+		t.Fatalf("uploaded the wrong path content: %q", body.String())
+	}
+	wantPath := input + string(filepath.Separator) + "file.txt"
+	if len(report.sent) != 1 || report.sent[0].path != wantPath {
+		t.Fatalf("reported paths %+v, want %q", report.sent, wantPath)
+	}
+}
+
+func TestScanDeduplicatesOverlappingSkippedInputs(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty.txt")
+	hidden := filepath.Join(dir, ".hidden")
+	if err := os.WriteFile(empty, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hidden, []byte("hidden content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := scan(context.Background(), &profile.Profile{Endpoint: "localhost:1", Credentials: "key:secret"}, scanOptions{
+		paths:        []string{empty, dir, empty, hidden, hidden},
+		concurrency:  1,
+		async:        true,
+		ignoreHidden: true,
+		everyFile:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.notScanned) != 2 {
+		t.Fatalf("got %d skipped records, want one empty and one hidden file: %+v", len(report.notScanned), report.notScanned)
+	}
+	var sawEmpty, sawHidden bool
+	for _, skipped := range report.notScanned {
+		switch skipped.path {
+		case empty:
+			sawEmpty = skipped.contentLength == 0
+		case hidden:
+			sawHidden = skipped.contentLength == uint64(len("hidden content"))
+		}
+	}
+	if !sawEmpty || !sawHidden {
+		t.Fatalf("empty or hidden file size was incorrect: %+v", report.notScanned)
+	}
+	if report.emptyFiles != 1 {
+		t.Fatalf("counted %d empty files, want one", report.emptyFiles)
 	}
 }
 

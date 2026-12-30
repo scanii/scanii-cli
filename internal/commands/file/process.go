@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -285,7 +286,10 @@ func (r scanRoot) displayPath(actual string) string {
 	if err != nil || rel == "." {
 		return r.path
 	}
-	return filepath.Join(r.path, rel)
+	if !strings.HasSuffix(r.path, string(filepath.Separator)) {
+		return r.path + string(filepath.Separator) + rel
+	}
+	return r.path + rel
 }
 
 func prepareScanRoot(input string) (scanRoot, error) {
@@ -310,14 +314,115 @@ func prepareScanRoot(input string) (scanRoot, error) {
 	if err != nil {
 		return scanRoot{}, fmt.Errorf("can't read %s: %w", path, err)
 	}
-	walkPath := path
-	if info.IsDir() {
-		walkPath, err = filepath.EvalSymlinks(path)
-		if err != nil {
-			return scanRoot{}, fmt.Errorf("can't read %s: %w", path, err)
-		}
+	walkPath, err := resolvePath(path)
+	if err != nil {
+		return scanRoot{}, fmt.Errorf("can't resolve %s: %w", path, err)
+	}
+	if err := validateReadableFile(path, info); err != nil {
+		return scanRoot{}, err
 	}
 	return scanRoot{path: path, walkPath: walkPath, info: info, folder: info.IsDir()}, nil
+}
+
+func resolvePath(path string) (string, error) {
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(path, volume)
+	absolute := filepath.IsAbs(path)
+	current := ""
+	switch {
+	case absolute:
+		current = volume + string(filepath.Separator)
+		rest = strings.TrimLeft(rest, string(filepath.Separator))
+	case volume != "":
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		if volume == filepath.VolumeName(cwd) {
+			current = cwd
+		} else {
+			current = volume + "."
+		}
+	default:
+		var err error
+		current, err = os.Getwd()
+		if err != nil {
+			return "", err
+		}
+	}
+
+	parts := pathComponents(rest)
+	links := 0
+	for len(parts) > 0 {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			resolved, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return "", err
+			}
+			current = filepath.Dir(resolved)
+			continue
+		}
+
+		candidate := filepath.Join(current, part)
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			current = candidate
+			continue
+		}
+
+		target, err := os.Readlink(candidate)
+		if err != nil {
+			return "", err
+		}
+		links++
+		if links > 255 {
+			return "", fmt.Errorf("too many symbolic links resolving %s", path)
+		}
+		targetVolume := filepath.VolumeName(target)
+		targetRest := strings.TrimPrefix(target, targetVolume)
+		if filepath.IsAbs(target) {
+			current = targetVolume + string(filepath.Separator)
+			targetRest = strings.TrimLeft(targetRest, string(filepath.Separator))
+		}
+		parts = append(pathComponents(targetRest), parts...)
+	}
+
+	return filepath.Abs(current)
+}
+
+func pathComponents(path string) []string {
+	if filepath.Separator == '\\' {
+		path = strings.ReplaceAll(path, "/", `\`)
+	}
+	return strings.Split(path, string(filepath.Separator))
+}
+
+func validateReadableFile(path string, info os.FileInfo) error {
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("can't read %s: %w", path, err)
+	}
+	var probe [1]byte
+	_, readErr := file.Read(probe[:])
+	closeErr := file.Close()
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return fmt.Errorf("can't read %s: %w", path, readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("can't close %s: %w", path, closeErr)
+	}
+	return nil
 }
 
 func expandHomePath(path string) (string, error) {
@@ -421,27 +526,58 @@ func homeRelativePath(path string) string {
 }
 
 func canonicalPath(path string) string {
+	if resolved, err := resolvePath(path); err == nil {
+		return filepath.Clean(resolved)
+	}
 	absolute, err := filepath.Abs(path)
 	if err == nil {
 		path = absolute
 	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
 	return filepath.Clean(path)
 }
 
-func markSeen(seen map[string]struct{}, path string) bool {
+type fileFingerprint struct {
+	size    int64
+	modTime int64
+	mode    os.FileMode
+}
+
+type fileSet struct {
+	paths map[string]struct{}
+	files map[fileFingerprint][]os.FileInfo
+}
+
+func newFileSet() *fileSet {
+	return &fileSet{
+		paths: make(map[string]struct{}),
+		files: make(map[fileFingerprint][]os.FileInfo),
+	}
+}
+
+func (s *fileSet) add(path string, info os.FileInfo) bool {
 	key := canonicalPath(path)
-	if _, ok := seen[key]; ok {
+	if _, ok := s.paths[key]; ok {
 		return false
 	}
-	seen[key] = struct{}{}
+	if info == nil {
+		info, _ = os.Stat(path)
+	}
+	if info != nil {
+		fingerprint := fileFingerprint{size: info.Size(), modTime: info.ModTime().UnixNano(), mode: info.Mode()}
+		for _, seen := range s.files[fingerprint] {
+			if os.SameFile(info, seen) {
+				s.paths[key] = struct{}{}
+				return false
+			}
+		}
+		s.files[fingerprint] = append(s.files[fingerprint], info)
+	}
+	s.paths[key] = struct{}{}
 	return true
 }
 
-func markSeenIfNeeded(seen map[string]struct{}, path string, needed bool) bool {
-	return !needed || markSeen(seen, path)
+func markSeenIfNeeded(seen *fileSet, path string, info os.FileInfo, needed bool) bool {
+	return !needed || seen.add(path, info)
 }
 
 func markLinkSeen(seen map[string]struct{}, path string) bool {
@@ -491,9 +627,10 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	}
 	report.path = roots[0].path
 
-	var seen, seenLinks map[string]struct{}
+	var seen *fileSet
+	var seenLinks map[string]struct{}
 	if report.multi {
-		seen = make(map[string]struct{})
+		seen = newFileSet()
 		seenLinks = make(map[string]struct{})
 	}
 	var filesTotal uint64
@@ -504,22 +641,17 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 			case opts.ignoreHidden && strings.HasPrefix(filepath.Base(root.path), "."):
 				if len(roots) == 1 {
 					report.skipped = "hidden"
-				} else if markSeenIfNeeded(seen, root.walkPath, report.multi) && opts.everyFile {
-					report.notScanned = append(report.notScanned, emptyRecord(root.path))
 				}
 				continue
 			case root.info.Size() == 0:
 				if len(roots) == 1 {
 					report.skipped = "empty"
-				} else if markSeenIfNeeded(seen, root.walkPath, report.multi) {
+				} else if markSeenIfNeeded(seen, root.walkPath, root.info, report.multi) {
 					directEmptyFiles++
-					if opts.everyFile {
-						report.notScanned = append(report.notScanned, emptyRecord(root.path))
-					}
 				}
 				continue
 			}
-			if markSeenIfNeeded(seen, root.walkPath, report.multi) {
+			if markSeenIfNeeded(seen, root.walkPath, root.info, report.multi) {
 				filesTotal++
 				report.bytes += uint64(root.info.Size()) // #nosec G115 -- a file's size is never negative
 			}
@@ -529,13 +661,14 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 		uniqueEmptyFiles := uint64(0)
 		_, err := walkFiles(context.Background(), root.walkPath, opts.ignoreHidden, walkHandlers{
 			file: func(path string, fi os.FileInfo) {
-				if markSeenIfNeeded(seen, path, report.multi) {
+				if markSeenIfNeeded(seen, path, fi, report.multi) {
 					report.bytes += uint64(fi.Size()) // #nosec G115 -- a file's size is never negative
 					filesTotal++
 				}
 			},
-			empty: func(path string) {
-				if markSeenIfNeeded(seen, path, report.multi) {
+			validate: validateReadableFile,
+			empty: func(path string, info os.FileInfo) {
+				if markSeenIfNeeded(seen, path, info, report.multi) {
 					uniqueEmptyFiles++
 				}
 			},
@@ -550,10 +683,10 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 		}
 		report.emptyFiles += uniqueEmptyFiles
 	}
+	report.emptyFiles += directEmptyFiles
 
 	if report.skipped != "" {
-		skipped := emptyRecord(roots[0].path)
-		skipped.contentLength = uint64(roots[0].info.Size()) // #nosec G115 -- never negative
+		skipped := notScannedRecord(roots[0].path, roots[0].info.Size())
 		report.notScanned = append([]resultRecord{skipped}, report.notScanned...)
 		slog.Debug("skipping file", "path", roots[0].path, "reason", report.skipped)
 		return report, nil
@@ -604,29 +737,42 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 				notScanned = append(notScanned, r)
 			}
 		}
-		var seenFeed map[string]struct{}
+		var seenFeed, seenSkipped *fileSet
 		if report.multi {
-			seenFeed = make(map[string]struct{})
+			seenFeed = newFileSet()
+			seenSkipped = newFileSet()
 		}
 		for _, root := range roots {
 			if !root.folder {
-				if opts.ignoreHidden && strings.HasPrefix(filepath.Base(root.path), ".") || root.info.Size() == 0 {
+				if opts.ignoreHidden && strings.HasPrefix(filepath.Base(root.path), ".") {
+					if opts.everyFile && markSeenIfNeeded(seenSkipped, root.walkPath, root.info, report.multi) {
+						notScanned = append(notScanned, notScannedRecord(root.path, root.info.Size()))
+					}
 					continue
 				}
-				if !markSeenIfNeeded(seenFeed, root.walkPath, report.multi) {
+				if root.info.Size() == 0 {
+					if markSeenIfNeeded(seenFeed, root.walkPath, root.info, report.multi) {
+						emptyFiles++
+						if opts.everyFile {
+							notScanned = append(notScanned, notScannedRecord(root.path, root.info.Size()))
+						}
+					}
+					continue
+				}
+				if !markSeenIfNeeded(seenFeed, root.walkPath, root.info, report.multi) {
 					continue
 				}
 				r := resultRecord{path: root.path}
 				if root.info.Mode().IsRegular() {
 					r.setSize(root.info.Size())
 				}
-				left(r, feedCtx.Err() == nil && feed.feed(root.path, int64(r.contentLength))) // #nosec G115 -- it was an int64
+				left(r, feedCtx.Err() == nil && feed.feedNamed(root.walkPath, root.path, int64(r.contentLength))) // #nosec G115 -- it was an int64
 				continue
 			}
 
 			_, err := walkFiles(walkCtx, root.walkPath, opts.ignoreHidden, walkHandlers{
 				file: func(filePath string, fi os.FileInfo) {
-					if !markSeenIfNeeded(seenFeed, filePath, report.multi) {
+					if !markSeenIfNeeded(seenFeed, filePath, fi, report.multi) {
 						return
 					}
 					displayPath := root.displayPath(filePath)
@@ -634,17 +780,17 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 					if fi.Mode().IsRegular() {
 						r.setSize(fi.Size())
 					}
-					left(r, feedCtx.Err() == nil && feed.feed(displayPath, int64(r.contentLength))) // #nosec G115 -- it was an int64
+					left(r, feedCtx.Err() == nil && feed.feedNamed(filePath, displayPath, int64(r.contentLength))) // #nosec G115 -- it was an int64
 				},
-				empty: func(filePath string) {
-					if markSeenIfNeeded(seenFeed, filePath, report.multi) {
+				empty: func(filePath string, info os.FileInfo) {
+					if markSeenIfNeeded(seenFeed, filePath, info, report.multi) {
 						emptyFiles++
 						left(emptyRecord(root.displayPath(filePath)), false)
 					}
 				},
 				// reported like any other file that can't be read
 				unreadable: func(filePath string, readErr error) {
-					if markSeenIfNeeded(seenFeed, filePath, report.multi) {
+					if markSeenIfNeeded(seenFeed, filePath, nil, report.multi) {
 						displayPath := root.displayPath(filePath)
 						left(resultRecord{path: displayPath}, feedCtx.Err() == nil && feed.send(workItem{name: displayPath, path: filePath, err: readErr}))
 					}
@@ -693,7 +839,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	report.notScanned = append(report.notScanned, notScanned...)
 	// without credits, the walk can have ended before it saw all of them
 	if report.folder && (!report.outOfCredits || opts.everyFile) {
-		report.emptyFiles = emptyFiles + directEmptyFiles
+		report.emptyFiles = emptyFiles
 	}
 	if total := tracker.files(); report.outOfCredits && total > report.files() {
 		report.notSent = total - report.files()
@@ -746,6 +892,14 @@ func (r *scanReport) sort() {
 // emptyRecord is a file that was not sent because there is nothing in it.
 func emptyRecord(path string) resultRecord { return resultRecord{path: path, sized: true} }
 
+func notScannedRecord(path string, size int64) resultRecord {
+	r := emptyRecord(path)
+	if size > 0 {
+		r.contentLength = uint64(size) // #nosec G115 -- file sizes are never negative
+	}
+	return r
+}
+
 // fsWalker calls handler for every file under root that is worth sending for
 // analysis, and reports how many empty files it skipped along the way. Empty
 // content is rejected by the API with a 400, so uploading it only buys an error.
@@ -757,7 +911,8 @@ func fsWalker(root string, ignoreHidden bool, handler func(path string, info os.
 // can be nil.
 type walkHandlers struct {
 	file       func(path string, info os.FileInfo)
-	empty      func(path string)
+	validate   func(path string, info os.FileInfo) error
+	empty      func(path string, info os.FileInfo)
 	symlinkDir func(path string)
 	// unreadable gets the files that are in a folder but can't be looked at, for
 	// example because they were deleted just then
@@ -787,6 +942,9 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkH
 		// d.Info can be as old as the list of the folder, on Windows it always is
 		info, err := os.Lstat(path)
 		if err != nil {
+			if handle.validate != nil {
+				return fmt.Errorf("can't inspect %s: %w", path, err)
+			}
 			// a file we cannot stat is one we cannot size or open; the walk
 			// carries on rather than failing the whole run over it
 			slog.Debug("can't look at file", "path", path, "error", err)
@@ -804,6 +962,9 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkH
 				return nil
 			}
 			if err != nil {
+				if handle.validate != nil {
+					return fmt.Errorf("can't follow file link %s: %w", path, err)
+				}
 				slog.Debug("can't follow file link", "path", path, "error", err)
 				if handle.unreadable != nil {
 					handle.unreadable(path, err)
@@ -816,9 +977,14 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkH
 			slog.Debug("ignoring empty file", "path", path)
 			emptyFiles++
 			if handle.empty != nil {
-				handle.empty(path)
+				handle.empty(path, info)
 			}
 			return nil
+		}
+		if handle.validate != nil {
+			if err := handle.validate(path, info); err != nil {
+				return err
+			}
 		}
 
 		handle.file(path, info)
