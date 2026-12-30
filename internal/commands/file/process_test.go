@@ -372,8 +372,16 @@ func TestExpandHomePreservesSymlinkParentComponents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved != actual {
-		t.Fatalf("resolved %q to %q, want %q", expanded, resolved, actual)
+	resolvedInfo, err := os.Stat(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualInfo, err := os.Stat(actual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(resolvedInfo, actualInfo) {
+		t.Fatalf("resolved %q to a different file than %q", expanded, actual)
 	}
 
 	var body bytes.Buffer
@@ -392,7 +400,7 @@ func TestExpandHomePreservesSymlinkParentComponents(t *testing.T) {
 	}
 }
 
-func TestWindowsDriveRootedPathUsesCurrentDrive(t *testing.T) {
+func TestWindowsDriveRootedPathUsesNativeVolume(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows path semantics")
 	}
@@ -400,15 +408,35 @@ func TestWindowsDriveRootedPathUsesCurrentDrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, basePath := range []string{cwd, `D:\inside`} {
-		gotRoot, gotRest, ok := windowsDriveRootedPath(`\uploads\report.pdf`, basePath)
-		if !ok {
-			t.Fatalf("did not recognize a drive-rooted path from %q", basePath)
-		}
-		wantRoot := filepath.VolumeName(basePath) + string(filepath.Separator)
-		if gotRoot != wantRoot || gotRest != filepath.Join("uploads", "report.pdf") {
-			t.Fatalf("got root %q and rest %q, want %q and %q", gotRoot, gotRest, wantRoot, filepath.Join("uploads", "report.pdf"))
-		}
+	tempDir := t.TempDir()
+	if filepath.VolumeName(tempDir) != filepath.VolumeName(cwd) {
+		t.Skip("temporary directory is on a different drive from the current directory")
+	}
+	file := filepath.Join(tempDir, "report.pdf")
+	if err := os.WriteFile(file, []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	driveRoot := filepath.VolumeName(cwd) + string(filepath.Separator)
+	relative, err := filepath.Rel(driveRoot, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rooted := string(filepath.Separator) + relative
+
+	root, err := prepareScanRoot(rooted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalInfo, err := os.Stat(rooted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedInfo, err := os.Stat(root.walkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(originalInfo, resolvedInfo) {
+		t.Fatalf("resolved drive-rooted path %q to a different file", rooted)
 	}
 }
 
@@ -647,8 +675,16 @@ func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved != actual {
-		t.Fatalf("resolved %q to %q, want %q", input, resolved, actual)
+	resolvedInfo, err := os.Stat(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualRootInfo, err := os.Stat(actual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(resolvedInfo, actualRootInfo) {
+		t.Fatalf("resolved %q to a different directory than %q", input, actual)
 	}
 	root, err := prepareScanRoot(input)
 	if err != nil {
@@ -658,7 +694,7 @@ func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolvedInfo, err := os.Stat(root.walkPath)
+	resolvedInfo, err = os.Stat(root.walkPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -850,6 +886,76 @@ func TestScanArchiveLabelIdentifiesUploadedArchive(t *testing.T) {
 	}
 	if !os.SameFile(reportedInfo, actualInfo) {
 		t.Fatalf("archive label %q identifies the decoy archive, not the uploaded one", report.sent[0].path)
+	}
+}
+
+func TestScanIgnoreHiddenUsesDirectoryAlias(t *testing.T) {
+	var body bytes.Buffer
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(&body, r.Body)
+		requests.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+	base := t.TempDir()
+	visibleTarget := filepath.Join(base, "visible-target")
+	hiddenTarget := filepath.Join(base, ".hidden-target")
+	for _, dir := range []string{visibleTarget, hiddenTarget} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(visibleTarget, "file.txt"), []byte("hidden-alias"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hiddenTarget, "file.txt"), []byte("visible-alias"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hiddenAlias := filepath.Join(base, ".hidden-alias")
+	visibleAlias := filepath.Join(base, "visible-alias")
+	if err := os.Symlink(visibleTarget, hiddenAlias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(hiddenTarget, visibleAlias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	report, err := scan(context.Background(), p, scanOptions{
+		paths:        []string{hiddenAlias},
+		concurrency:  1,
+		async:        true,
+		ignoreHidden: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() != 0 || len(report.sent) != 0 {
+		t.Fatalf("hidden directory alias was scanned: requests=%d results=%+v", requests.Load(), report.sent)
+	}
+
+	body.Reset()
+	report, err = scan(context.Background(), p, scanOptions{
+		paths:        []string{visibleAlias},
+		concurrency:  1,
+		async:        true,
+		ignoreHidden: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() != 1 || len(report.sent) != 1 {
+		t.Fatalf("visible directory alias was skipped: requests=%d results=%+v", requests.Load(), report.sent)
+	}
+	if !bytes.Contains(body.Bytes(), []byte("visible-alias")) || bytes.Contains(body.Bytes(), []byte("hidden-alias")) {
+		t.Fatalf("scanned the wrong alias target: %q", body.String())
+	}
+	wantPath := filepath.Join(visibleAlias, "file.txt")
+	if report.sent[0].path != wantPath {
+		t.Fatalf("reported path %q, want alias path %q", report.sent[0].path, wantPath)
 	}
 }
 

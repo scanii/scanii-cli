@@ -273,6 +273,7 @@ func process(ctx context.Context, opts scanOptions) error {
 
 type scanRoot struct {
 	path         string
+	aliasPath    string
 	walkPath     string
 	info         os.FileInfo
 	folder       bool
@@ -294,6 +295,10 @@ func (r scanRoot) displayPath(actual string) string {
 		return r.path + rel
 	}
 	return r.path + string(filepath.Separator) + rel
+}
+
+func (r scanRoot) hiddenAlias() bool {
+	return strings.HasPrefix(filepath.Base(r.aliasPath), ".")
 }
 
 func prepareScanRoot(input string) (scanRoot, error) {
@@ -334,122 +339,15 @@ func prepareScanRoot(input string) (scanRoot, error) {
 		cleanedInfo, err := os.Stat(filepath.Clean(path))
 		preservePath = err != nil || !os.SameFile(info, cleanedInfo)
 	}
-	return scanRoot{path: path, walkPath: walkPath, info: info, folder: info.IsDir(), preservePath: preservePath}, nil
+	return scanRoot{path: path, aliasPath: input, walkPath: walkPath, info: info, folder: info.IsDir(), preservePath: preservePath}, nil
 }
 
 func resolvePath(path string) (string, error) {
-	volume := filepath.VolumeName(path)
-	rest := strings.TrimPrefix(path, volume)
-	absolute := filepath.IsAbs(path)
-	current := ""
-	if filepath.Separator == '\\' {
-		normalized := strings.ReplaceAll(path, "/", `\`)
-		if volume == "" && strings.HasPrefix(normalized, `\`) && !strings.HasPrefix(normalized, `\\`) {
-			cwd, err := os.Getwd()
-			if err != nil {
-				return "", err
-			}
-			var ok bool
-			current, rest, ok = windowsDriveRootedPath(path, cwd)
-			if !ok {
-				return "", fmt.Errorf("can't resolve drive-rooted path %s", path)
-			}
-			absolute = true
-		}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
 	}
-	switch {
-	case current != "":
-	case absolute:
-		current = volume + string(filepath.Separator)
-		rest = strings.TrimLeft(rest, string(filepath.Separator))
-	case volume != "":
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		if volume == filepath.VolumeName(cwd) {
-			current = cwd
-		} else {
-			current = volume + "."
-		}
-	default:
-		var err error
-		current, err = os.Getwd()
-		if err != nil {
-			return "", err
-		}
-	}
-
-	parts := pathComponents(rest)
-	links := 0
-	for len(parts) > 0 {
-		part := parts[0]
-		parts = parts[1:]
-		switch part {
-		case "", ".":
-			continue
-		case "..":
-			resolved, err := filepath.EvalSymlinks(current)
-			if err != nil {
-				return "", err
-			}
-			current = filepath.Dir(resolved)
-			continue
-		}
-
-		candidate := filepath.Join(current, part)
-		info, err := os.Lstat(candidate)
-		if err != nil {
-			return "", err
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			current = candidate
-			continue
-		}
-
-		target, err := os.Readlink(candidate)
-		if err != nil {
-			return "", err
-		}
-		links++
-		if links > 255 {
-			return "", fmt.Errorf("too many symbolic links resolving %s", path)
-		}
-		targetVolume := filepath.VolumeName(target)
-		targetRest := strings.TrimPrefix(target, targetVolume)
-		if rooted, rootedRest, ok := windowsDriveRootedPath(target, candidate); ok {
-			current = rooted
-			targetRest = rootedRest
-		} else if filepath.IsAbs(target) {
-			current = targetVolume + string(filepath.Separator)
-			targetRest = strings.TrimLeft(targetRest, string(filepath.Separator))
-		}
-		parts = append(pathComponents(targetRest), parts...)
-	}
-
-	return filepath.Abs(current)
-}
-
-func windowsDriveRootedPath(path, basePath string) (string, string, bool) {
-	if filepath.Separator != '\\' {
-		return "", "", false
-	}
-	normalized := strings.ReplaceAll(path, "/", `\`)
-	if filepath.VolumeName(normalized) != "" || !strings.HasPrefix(normalized, `\`) || strings.HasPrefix(normalized, `\\`) {
-		return "", "", false
-	}
-	drive := filepath.VolumeName(basePath)
-	if drive == "" {
-		return "", "", false
-	}
-	return drive + string(filepath.Separator), strings.TrimLeft(normalized, string(filepath.Separator)), true
-}
-
-func pathComponents(path string) []string {
-	if filepath.Separator == '\\' {
-		path = strings.ReplaceAll(path, "/", `\`)
-	}
-	return strings.Split(path, string(filepath.Separator))
+	return filepath.Abs(resolved)
 }
 
 func validateReadableFile(path string, info os.FileInfo) error {
@@ -684,7 +582,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	}
 	report.path = roots[0].path
 	for _, root := range roots {
-		if root.folder || opts.ignoreHidden && strings.HasPrefix(filepath.Base(root.path), ".") {
+		if root.folder || opts.ignoreHidden && root.hiddenAlias() {
 			continue
 		}
 		if err := validateReadableFile(root.walkPath, root.info); err != nil {
@@ -703,7 +601,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	for _, root := range roots {
 		if !root.folder {
 			switch {
-			case opts.ignoreHidden && strings.HasPrefix(filepath.Base(root.path), "."):
+			case opts.ignoreHidden && root.hiddenAlias():
 				if len(roots) == 1 {
 					report.skipped = "hidden"
 				}
@@ -724,7 +622,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 		}
 
 		uniqueEmptyFiles := uint64(0)
-		_, err := walkFiles(context.Background(), root.walkPath, opts.ignoreHidden, walkHandlers{
+		_, err := walkScanRoot(context.Background(), root, opts.ignoreHidden, walkHandlers{
 			file: func(path string, fi os.FileInfo) {
 				if markSeenIfNeeded(seen, path, fi, report.multi) {
 					report.bytes += uint64(fi.Size()) // #nosec G115 -- a file's size is never negative
@@ -809,7 +707,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 		}
 		for _, root := range roots {
 			if !root.folder {
-				if opts.ignoreHidden && strings.HasPrefix(filepath.Base(root.path), ".") {
+				if opts.ignoreHidden && root.hiddenAlias() {
 					if opts.everyFile && markSeenIfNeeded(seenSkipped, root.walkPath, root.info, report.multi) {
 						notScanned = append(notScanned, notScannedRecord(root.path, root.info.Size()))
 					}
@@ -835,7 +733,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 				continue
 			}
 
-			_, err := walkFiles(walkCtx, root.walkPath, opts.ignoreHidden, walkHandlers{
+			_, err := walkScanRoot(walkCtx, root, opts.ignoreHidden, walkHandlers{
 				file: func(filePath string, fi os.FileInfo) {
 					if !markSeenIfNeeded(seenFeed, filePath, fi, report.multi) {
 						return
@@ -972,6 +870,13 @@ func fsWalker(root string, ignoreHidden bool, handler func(path string, info os.
 	return walkFiles(context.Background(), root, ignoreHidden, walkHandlers{file: handler})
 }
 
+func walkScanRoot(ctx context.Context, root scanRoot, ignoreHidden bool, handle walkHandlers) (int, error) {
+	if ignoreHidden && root.hiddenAlias() {
+		return 0, nil
+	}
+	return walkFilesInternal(ctx, root.walkPath, ignoreHidden, false, handle)
+}
+
 // walkHandlers is what a walk calls for the files it comes across. All but file
 // can be nil.
 type walkHandlers struct {
@@ -986,6 +891,10 @@ type walkHandlers struct {
 
 // walkFiles is fsWalker for a walk that ends early when ctx is done.
 func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkHandlers) (emptyFiles int, err error) {
+	return walkFilesInternal(ctx, root, ignoreHidden, true, handle)
+}
+
+func walkFilesInternal(ctx context.Context, root string, ignoreHidden, ignoreHiddenRoot bool, handle walkHandlers) (emptyFiles int, err error) {
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return filepath.SkipAll
@@ -993,7 +902,7 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkH
 		if err != nil {
 			return err
 		}
-		if ignoreHidden && strings.HasPrefix(filepath.Base(path), ".") {
+		if ignoreHidden && (ignoreHiddenRoot || path != root) && strings.HasPrefix(filepath.Base(path), ".") {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
