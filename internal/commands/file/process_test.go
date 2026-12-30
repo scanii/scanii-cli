@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -310,6 +311,89 @@ func TestExpandHomePath(t *testing.T) {
 	}
 }
 
+func TestExpandHomePreservesSymlinkParentComponents(t *testing.T) {
+	base := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", base)
+		drive := filepath.VolumeName(base)
+		t.Setenv("HOMEDRIVE", drive)
+		t.Setenv("HOMEPATH", strings.TrimPrefix(base, drive))
+	} else {
+		t.Setenv("HOME", base)
+	}
+
+	target := filepath.Join(base, "real", "sub")
+	actual := filepath.Join(base, "real", "folder")
+	decoy := filepath.Join(base, "folder")
+	for _, dir := range []string{target, actual, decoy} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(actual, "file.txt"), []byte("right-content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoy, "file.txt"), []byte("wrong-content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(base, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	sep := string(filepath.Separator)
+	input := "~" + sep + "link" + sep + ".." + sep + "folder"
+	wantExpanded := base + sep + "link" + sep + ".." + sep + "folder"
+	expanded, err := expandHomePath(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expanded != wantExpanded {
+		t.Fatalf("expanded %q to %q, want the uncleaned path %q", input, expanded, wantExpanded)
+	}
+	resolved, err := resolvePath(expanded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != actual {
+		t.Fatalf("resolved %q to %q, want %q", expanded, resolved, actual)
+	}
+
+	var body bytes.Buffer
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(&body, r.Body)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+	if _, err := scan(context.Background(), p, scanOptions{paths: []string{input}, concurrency: 1, async: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body.Bytes(), []byte("right-content")) || bytes.Contains(body.Bytes(), []byte("wrong-content")) {
+		t.Fatalf("uploaded the wrong home-relative path content: %q", body.String())
+	}
+}
+
+func TestWindowsDriveRootedPathUsesCurrentDrive(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows path semantics")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, basePath := range []string{cwd, `D:\inside`} {
+		gotRoot, gotRest, ok := windowsDriveRootedPath(`\uploads\report.pdf`, basePath)
+		if !ok {
+			t.Fatalf("did not recognize a drive-rooted path from %q", basePath)
+		}
+		wantRoot := filepath.VolumeName(basePath) + string(filepath.Separator)
+		if gotRoot != wantRoot || gotRest != filepath.Join("uploads", "report.pdf") {
+			t.Fatalf("got root %q and rest %q, want %q and %q", gotRoot, gotRest, wantRoot, filepath.Join("uploads", "report.pdf"))
+		}
+	}
+}
+
 func TestPrepareScanRootSuggestsCaseCorrection(t *testing.T) {
 	dir := t.TempDir()
 	actual := filepath.Join(dir, "Downloads")
@@ -558,9 +642,105 @@ func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
 	if !bytes.Contains(body.Bytes(), []byte("right-content")) || bytes.Contains(body.Bytes(), []byte("wrong-content")) {
 		t.Fatalf("uploaded the wrong path content: %q", body.String())
 	}
-	wantPath := input + string(filepath.Separator) + "file.txt"
+	wantPath := filepath.Join(input, "file.txt")
 	if len(report.sent) != 1 || report.sent[0].path != wantPath {
 		t.Fatalf("reported paths %+v, want %q", report.sent, wantPath)
+	}
+}
+
+func TestScanPreservesDirectFileSymlinkUploadName(t *testing.T) {
+	var body bytes.Buffer
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(&body, r.Body)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "original-name.dat")
+	alias := filepath.Join(dir, "requested-name.txt")
+	if err := os.WriteFile(target, []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := scan(context.Background(), p, scanOptions{path: alias, concurrency: 1, async: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(body.Bytes(), []byte(`filename="requested-name.txt"`)) {
+		t.Fatalf("multipart upload did not preserve the requested symlink name: %q", body.String())
+	}
+}
+
+func TestScanIgnoresUnreadableHiddenInput(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a Linux procfs file")
+	}
+	target := "/proc/1/mem"
+	if _, err := os.Stat(target); err != nil {
+		t.Skipf("procfs unreadable-file fixture unavailable: %v", err)
+	}
+	file, err := os.Open(target)
+	if err == nil {
+		var probe [1]byte
+		_, readErr := file.Read(probe[:])
+		_ = file.Close()
+		if readErr == nil || errors.Is(readErr, io.EOF) {
+			t.Skip("the current user can read /proc/1/mem")
+		}
+	}
+
+	dir := t.TempDir()
+	hidden := filepath.Join(dir, ".hidden")
+	if err := os.Symlink(target, hidden); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	report, err := scan(context.Background(), &profile.Profile{Endpoint: "localhost:1", Credentials: "key:secret"}, scanOptions{
+		path:         hidden,
+		concurrency:  1,
+		async:        true,
+		ignoreHidden: true,
+		everyFile:    true,
+	})
+	if err != nil {
+		t.Fatalf("ignored hidden file blocked the scan: %v", err)
+	}
+	if len(report.notScanned) != 1 || report.notScanned[0].path != hidden {
+		t.Fatalf("hidden file result was not preserved: %+v", report.notScanned)
+	}
+}
+
+func TestScanPreservesLegacySingleDirectoryJSONPath(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+	base := t.TempDir()
+	dir := filepath.Join(base, "uploads")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := base + string(filepath.Separator) + "." + string(filepath.Separator) + "uploads"
+
+	report, err := scan(context.Background(), p, scanOptions{paths: []string{input}, concurrency: 1, async: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(input, "file.txt")
+	if len(report.sent) != 1 || report.sent[0].path != want {
+		t.Fatalf("reported paths %+v, want legacy path %q", report.sent, want)
 	}
 }
 

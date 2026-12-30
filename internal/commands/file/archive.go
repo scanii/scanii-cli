@@ -204,6 +204,7 @@ func (f *feeder) feedNamed(p, name string, size int64) bool {
 	}
 	item := pathItem(p)
 	item.name = name
+	item.filename = filepath.Base(name)
 	item.size = size
 	return f.send(item)
 }

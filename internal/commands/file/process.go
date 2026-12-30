@@ -286,10 +286,7 @@ func (r scanRoot) displayPath(actual string) string {
 	if err != nil || rel == "." {
 		return r.path
 	}
-	if !strings.HasSuffix(r.path, string(filepath.Separator)) {
-		return r.path + string(filepath.Separator) + rel
-	}
-	return r.path + rel
+	return filepath.Join(r.path, rel)
 }
 
 func prepareScanRoot(input string) (scanRoot, error) {
@@ -318,9 +315,6 @@ func prepareScanRoot(input string) (scanRoot, error) {
 	if err != nil {
 		return scanRoot{}, fmt.Errorf("can't resolve %s: %w", path, err)
 	}
-	if err := validateReadableFile(path, info); err != nil {
-		return scanRoot{}, err
-	}
 	return scanRoot{path: path, walkPath: walkPath, info: info, folder: info.IsDir()}, nil
 }
 
@@ -329,7 +323,23 @@ func resolvePath(path string) (string, error) {
 	rest := strings.TrimPrefix(path, volume)
 	absolute := filepath.IsAbs(path)
 	current := ""
+	if filepath.Separator == '\\' {
+		normalized := strings.ReplaceAll(path, "/", `\`)
+		if volume == "" && strings.HasPrefix(normalized, `\`) && !strings.HasPrefix(normalized, `\\`) {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return "", err
+			}
+			var ok bool
+			current, rest, ok = windowsDriveRootedPath(path, cwd)
+			if !ok {
+				return "", fmt.Errorf("can't resolve drive-rooted path %s", path)
+			}
+			absolute = true
+		}
+	}
 	switch {
+	case current != "":
 	case absolute:
 		current = volume + string(filepath.Separator)
 		rest = strings.TrimLeft(rest, string(filepath.Separator))
@@ -388,7 +398,10 @@ func resolvePath(path string) (string, error) {
 		}
 		targetVolume := filepath.VolumeName(target)
 		targetRest := strings.TrimPrefix(target, targetVolume)
-		if filepath.IsAbs(target) {
+		if rooted, rootedRest, ok := windowsDriveRootedPath(target, candidate); ok {
+			current = rooted
+			targetRest = rootedRest
+		} else if filepath.IsAbs(target) {
 			current = targetVolume + string(filepath.Separator)
 			targetRest = strings.TrimLeft(targetRest, string(filepath.Separator))
 		}
@@ -396,6 +409,21 @@ func resolvePath(path string) (string, error) {
 	}
 
 	return filepath.Abs(current)
+}
+
+func windowsDriveRootedPath(path, basePath string) (string, string, bool) {
+	if filepath.Separator != '\\' {
+		return "", "", false
+	}
+	normalized := strings.ReplaceAll(path, "/", `\`)
+	if filepath.VolumeName(normalized) != "" || !strings.HasPrefix(normalized, `\`) || strings.HasPrefix(normalized, `\\`) {
+		return "", "", false
+	}
+	drive := filepath.VolumeName(basePath)
+	if drive == "" {
+		return "", "", false
+	}
+	return drive + string(filepath.Separator), strings.TrimLeft(normalized, string(filepath.Separator)), true
 }
 
 func pathComponents(path string) []string {
@@ -437,7 +465,14 @@ func expandHomePath(path string) (string, error) {
 		return home, nil
 	}
 	rest := strings.TrimLeft(path[2:], `/\`)
-	return filepath.Join(home, filepath.FromSlash(rest)), nil
+	if rest == "" {
+		return home, nil
+	}
+	rest = filepath.FromSlash(rest)
+	if strings.HasSuffix(home, "/") || strings.HasSuffix(home, `\`) {
+		return home + rest, nil
+	}
+	return home + string(filepath.Separator) + rest, nil
 }
 
 func missingPathError(input, expanded string) error {
@@ -626,6 +661,14 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 		}
 	}
 	report.path = roots[0].path
+	for _, root := range roots {
+		if root.folder || opts.ignoreHidden && strings.HasPrefix(filepath.Base(root.path), ".") {
+			continue
+		}
+		if err := validateReadableFile(root.walkPath, root.info); err != nil {
+			return nil, err
+		}
+	}
 
 	var seen *fileSet
 	var seenLinks map[string]struct{}
