@@ -298,7 +298,8 @@ func (r scanRoot) displayPath(actual string) string {
 }
 
 func (r scanRoot) hiddenAlias() bool {
-	return strings.HasPrefix(filepath.Base(r.aliasPath), ".")
+	name := filepath.Base(r.aliasPath)
+	return name != "." && name != ".." && strings.HasPrefix(name, ".")
 }
 
 func prepareScanRoot(input string) (scanRoot, error) {
@@ -414,13 +415,42 @@ func missingPathError(input, expanded string) error {
 }
 
 func caseSuggestion(path string) string {
-	clean := filepath.Clean(path)
-	volume := filepath.VolumeName(clean)
-	rest := strings.TrimPrefix(clean, volume)
+	if filepath.Separator == '\\' {
+		path = strings.ReplaceAll(path, "/", `\`)
+	}
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(path, volume)
 	current := "."
-	if filepath.IsAbs(clean) {
+	absolute := filepath.IsAbs(path)
+	rootedWithoutVolume := false
+	if filepath.Separator == '\\' && volume == "" && strings.HasPrefix(rest, `\`) && !strings.HasPrefix(rest, `\\`) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return ""
+		}
+		current = filepath.VolumeName(cwd) + string(filepath.Separator)
+		rest = strings.TrimLeft(rest, string(filepath.Separator))
+		absolute = true
+		rootedWithoutVolume = true
+	}
+	switch {
+	case rootedWithoutVolume:
+	case absolute:
 		current = volume + string(filepath.Separator)
 		rest = strings.TrimLeft(rest, string(filepath.Separator))
+	case volume != "":
+		cwd, err := os.Getwd()
+		if err != nil {
+			return ""
+		}
+		if volume == filepath.VolumeName(cwd) {
+			current = cwd
+		} else {
+			current, err = filepath.Abs(volume + ".")
+			if err != nil {
+				return ""
+			}
+		}
 	}
 
 	changed := false
@@ -429,7 +459,11 @@ func caseSuggestion(path string) string {
 			continue
 		}
 		if part == ".." {
-			current = filepath.Join(current, part)
+			resolved, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return ""
+			}
+			current = filepath.Dir(resolved)
 			continue
 		}
 
@@ -460,7 +494,7 @@ func caseSuggestion(path string) string {
 		current = filepath.Join(current, match)
 	}
 	if changed {
-		return current
+		return filepath.Clean(current)
 	}
 	return ""
 }

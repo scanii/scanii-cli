@@ -459,6 +459,52 @@ func TestPrepareScanRootSuggestsCaseCorrection(t *testing.T) {
 	}
 }
 
+func TestCaseSuggestionPreservesSymlinkParentSemantics(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "real", "sub")
+	actualDir := filepath.Join(base, "real", "Downloads")
+	decoyDir := filepath.Join(base, "Downloads")
+	for _, dir := range []string{target, actualDir, decoyDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	actualFile := filepath.Join(actualDir, "File.txt")
+	decoyFile := filepath.Join(decoyDir, "File.txt")
+	for _, file := range []string{actualFile, decoyFile} {
+		if err := os.WriteFile(file, []byte(file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(base, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	input := base + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "downloads" + string(filepath.Separator) + "file.txt"
+	if _, err := os.Stat(input); err == nil {
+		t.Skip("filesystem is case-insensitive")
+	}
+
+	suggestion := caseSuggestion(input)
+	if suggestion == "" {
+		t.Fatal("expected a case-correction suggestion")
+	}
+	suggestedInfo, err := os.Stat(suggestion)
+	if err != nil {
+		t.Fatalf("suggestion %q is not an existing path: %v", suggestion, err)
+	}
+	actualInfo, err := os.Stat(actualFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoyInfo, err := os.Stat(decoyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(suggestedInfo, actualInfo) || os.SameFile(suggestedInfo, decoyInfo) {
+		t.Fatalf("suggestion %q does not identify the path reached through the symlink", suggestion)
+	}
+}
+
 func TestPrepareScanRootEmptyPath(t *testing.T) {
 	_, err := prepareScanRoot("")
 	if err == nil {
@@ -956,6 +1002,55 @@ func TestScanIgnoreHiddenUsesDirectoryAlias(t *testing.T) {
 	wantPath := filepath.Join(visibleAlias, "file.txt")
 	if report.sent[0].path != wantPath {
 		t.Fatalf("reported path %q, want alias path %q", report.sent[0].path, wantPath)
+	}
+}
+
+func TestScanIgnoreHiddenDoesNotHideDotPathAliases(t *testing.T) {
+	base := t.TempDir()
+	working := filepath.Join(base, "working")
+	if err := os.Mkdir(working, 0700); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(working, "inside.txt")
+	parent := filepath.Join(base, "parent.txt")
+	if err := os.WriteFile(inside, []byte("inside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(parent, []byte("parent"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(working)
+
+	var body bytes.Buffer
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(&body, r.Body)
+		requests.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+	report, err := scan(context.Background(), p, scanOptions{path: ".", concurrency: 1, async: true, ignoreHidden: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() != 1 || len(report.sent) != 1 || !bytes.Contains(body.Bytes(), []byte("inside")) {
+		t.Fatalf("input . was ignored: requests=%d results=%+v body=%q", requests.Load(), report.sent, body.String())
+	}
+
+	requests.Store(0)
+	body.Reset()
+	report, err = scan(context.Background(), p, scanOptions{path: "..", concurrency: 1, async: true, ignoreHidden: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() != 2 || len(report.sent) != 2 {
+		t.Fatalf("input .. was ignored: requests=%d results=%+v", requests.Load(), report.sent)
+	}
+	if !bytes.Contains(body.Bytes(), []byte("inside")) || !bytes.Contains(body.Bytes(), []byte("parent")) {
+		t.Fatalf("input .. did not scan the parent contents: %q", body.String())
 	}
 }
 
