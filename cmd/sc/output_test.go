@@ -277,7 +277,7 @@ func TestErrorsSayWhatToDo(t *testing.T) {
 		{[]string{"-p", "down", "ping"}, "To start the emulator, run sc server."},
 		{[]string{"files", "process"}, "which file or folder? For example: sc files process invoice.pdf"},
 		{[]string{"files", "async"}, "which file or folder? For example: sc files async invoice.pdf"},
-		{[]string{"files", "process", "a", "b"}, "sc files process takes one file or folder at a time, and got 2."},
+		{[]string{"-p", "up", "files", "process", "a", "b"}, "there's no file or folder at a."},
 		{[]string{"-p", "up", "files", "process", "nope.pdf"}, "there's no file or folder at nope.pdf."},
 		{[]string{"files", "fetch"}, "which link? For example: sc files fetch https://example.com/invoice.pdf"},
 		{[]string{"files", "retrieve"}, "which result? For example: sc files retrieve RESULT_ID"},

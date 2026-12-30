@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -44,8 +45,8 @@ func processCommand(ctx context.Context, profile, metadata *string, perf *bool) 
 	archiveFlags := newArchiveFlags()
 
 	cmd := &cobra.Command{
-		Use:        "process [flags] [path]",
-		Args:       cli.OneArg("file or folder", "invoice.pdf"),
+		Use:        "process [flags] [path...]",
+		Args:       cli.OneOrMoreArgs("file or folder", "invoice.pdf"),
 		ArgAliases: []string{"file/directory"},
 		Short:      "Scan a file or folder and wait for the results",
 		Long: `Scan a file or folder and wait for the results.
@@ -58,7 +59,7 @@ A folder is scanned with everything in it, and only the files with findings or f
 			parsedMetadata := extractMetadata(*metadata)
 			return process(ctx, scanOptions{
 				profileName:  *profile,
-				path:         args[0],
+				paths:        args,
 				metadata:     parsedMetadata,
 				concurrency:  concurrencyLimit,
 				ignoreHidden: ignoreHidden,
@@ -85,9 +86,9 @@ func asyncCommand(ctx context.Context, profile, metadata *string, perf *bool) *c
 	archiveFlags := newArchiveFlags()
 
 	cmd := &cobra.Command{
-		Use:        "async [flags] [file]",
+		Use:        "async [flags] [path...]",
 		Short:      "Send a file or folder and get the results later",
-		Args:       cli.OneArg("file or folder", "invoice.pdf"),
+		Args:       cli.OneOrMoreArgs("file or folder", "invoice.pdf"),
 		ArgAliases: []string{"file/directory"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			archive, err := archiveFlags.options(cmd)
@@ -97,7 +98,7 @@ func asyncCommand(ctx context.Context, profile, metadata *string, perf *bool) *c
 			parsedMetadata := extractMetadata(*metadata)
 			return process(ctx, scanOptions{
 				profileName:  *profile,
-				path:         args[0],
+				paths:        args,
 				metadata:     parsedMetadata,
 				concurrency:  concurrencyLimit,
 				ignoreHidden: ignoreHidden,
@@ -165,6 +166,7 @@ func (a *archiveFlags) options(cmd *cobra.Command) (archiveOptions, error) {
 // scanOptions is what a process or async command was asked to do.
 type scanOptions struct {
 	profileName  string
+	paths        []string
 	path         string
 	metadata     map[string]string
 	concurrency  int
@@ -182,6 +184,7 @@ type scanReport struct {
 	path        string
 	profileName string
 	async       bool
+	multi       bool
 	// folder is set when the path was a directory
 	folder bool
 	// skipped says why a single file was not sent at all, "hidden" or "empty"
@@ -203,7 +206,8 @@ type scanReport struct {
 	// in it as a whole.
 	notScanned []resultRecord
 
-	emptyFiles uint64
+	emptyFiles  uint64
+	symlinkDirs uint64
 	// outOfCredits is set when the API stopped accepting files because the
 	// account has no credits left, creditsErr is its answer, and notSent is how
 	// many files that left out
@@ -219,7 +223,8 @@ type scanReport struct {
 	timings *perfReport
 	// walkErr is a walk that gave up part way through and left files unvisited,
 	// which is a failure of the run rather than of any one file
-	walkErr error
+	walkErr  error
+	walkRoot string
 }
 
 // files is how many files were sent, or failed to be.
@@ -240,7 +245,11 @@ func (r *scanReport) err() error {
 }
 
 func (r *scanReport) walkFailure() error {
-	return terminal.NewMessage("stopped reading ", r.path, ", so some files were never sent: ", r.walkErr)
+	root := r.walkRoot
+	if root == "" {
+		root = r.path
+	}
+	return terminal.NewMessage("stopped reading ", root, ", so some files were never sent: ", r.walkErr)
 }
 
 func process(ctx context.Context, opts scanOptions) error {
@@ -262,64 +271,513 @@ func process(ctx context.Context, opts scanOptions) error {
 	return report.err()
 }
 
-// scan sends the files at a path to the API and collects the results.
-func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanReport, error) {
-	path := opts.path
-	report := &scanReport{path: path, profileName: opts.profileName, async: opts.async, everyFile: opts.everyFile, archives: opts.archive.enabled(), timings: &perfReport{}}
+type scanRoot struct {
+	path         string
+	aliasPath    string
+	walkPath     string
+	info         os.FileInfo
+	folder       bool
+	preservePath bool
+}
 
-	// support .
+func (r scanRoot) displayPath(actual string) string {
+	if !r.folder {
+		return r.path
+	}
+	rel, err := filepath.Rel(r.walkPath, actual)
+	if err != nil || rel == "." {
+		return r.path
+	}
+	if !r.preservePath {
+		return filepath.Join(r.path, rel)
+	}
+	if len(r.path) > 0 && os.IsPathSeparator(r.path[len(r.path)-1]) {
+		return r.path + rel
+	}
+	return r.path + string(filepath.Separator) + rel
+}
+
+func (r scanRoot) hiddenAlias() bool {
+	name := filepath.Base(r.aliasPath)
+	return name != "." && name != ".." && strings.HasPrefix(name, ".")
+}
+
+func prepareScanRoot(input string) (scanRoot, error) {
+	if input == "" {
+		return scanRoot{}, missingPathError(".", "")
+	}
+	path, err := expandHomePath(input)
+	if err != nil {
+		return scanRoot{}, err
+	}
 	if path == "." {
-		var err error
 		path, err = os.Getwd()
 		if err != nil {
-			return nil, fmt.Errorf("failed to get working directory: %w", err)
+			return scanRoot{}, fmt.Errorf("failed to get working directory: %w", err)
 		}
 	}
 
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, terminal.NewMessage("there's no file or folder at ", path, ". Check the path and try again.")
+		return scanRoot{}, missingPathError(input, path)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("can't read %s: %w", path, err)
+		return scanRoot{}, fmt.Errorf("can't read %s: %w", path, err)
+	}
+	walkPath, err := resolvePath(path)
+	if err != nil {
+		return scanRoot{}, fmt.Errorf("can't resolve %s: %w", path, err)
+	}
+	resolvedInfo, err := os.Stat(walkPath)
+	if err != nil {
+		return scanRoot{}, fmt.Errorf("can't inspect resolved path %s: %w", walkPath, err)
+	}
+	if !os.SameFile(info, resolvedInfo) {
+		return scanRoot{}, fmt.Errorf("resolved path %s does not identify %s", walkPath, path)
+	}
+	preservePath := false
+	if info.IsDir() {
+		cleanedInfo, err := os.Stat(filepath.Clean(path))
+		preservePath = err != nil || !os.SameFile(info, cleanedInfo)
+	}
+	return scanRoot{path: path, aliasPath: input, walkPath: walkPath, info: info, folder: info.IsDir(), preservePath: preservePath}, nil
+}
+
+func resolvePath(path string) (string, error) {
+	if path != "" && filepath.Separator == '\\' {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		path = absolute
+	} else if path != "" && !filepath.IsAbs(path) {
+		cwd, err := physicalWorkingDirectory()
+		if err != nil {
+			return "", err
+		}
+		path = appendPathPreservingComponents(cwd, path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(resolved)
+}
+
+func hasWindowsRootWithoutVolume(path, volume string) bool {
+	return filepath.Separator == '\\' &&
+		volume == "" &&
+		len(path) > 0 &&
+		os.IsPathSeparator(path[0]) &&
+		(len(path) == 1 || !os.IsPathSeparator(path[1]))
+}
+
+func physicalWorkingDirectory() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(cwd)
+}
+
+func volumeRoot(path string) string {
+	return filepath.VolumeName(path) + string(filepath.Separator)
+}
+
+func appendPathPreservingComponents(base, path string) string {
+	if os.IsPathSeparator(base[len(base)-1]) {
+		return base + path
+	}
+	return base + string(filepath.Separator) + path
+}
+
+func validateReadableFile(path string, info os.FileInfo) error {
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	file, err := os.Open(path) // #nosec G304 -- a file the user explicitly selected to scan
+	if err != nil {
+		return fmt.Errorf("can't read %s: %w", path, err)
+	}
+	var probe [1]byte
+	_, readErr := file.Read(probe[:])
+	closeErr := file.Close()
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return fmt.Errorf("can't read %s: %w", path, readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("can't close %s: %w", path, closeErr)
+	}
+	return nil
+}
+
+func expandHomePath(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") && !strings.HasPrefix(path, "~"+string(filepath.Separator)) {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to get home directory: %w", err)
+	}
+	if path == "~" {
+		return home, nil
+	}
+	rest := path[2:]
+	for len(rest) > 0 && os.IsPathSeparator(rest[0]) {
+		rest = rest[1:]
+	}
+	if rest == "" {
+		return home, nil
+	}
+	rest = filepath.FromSlash(rest)
+	if strings.HasSuffix(home, "/") || strings.HasSuffix(home, `\`) {
+		return home + rest, nil
+	}
+	return home + string(filepath.Separator) + rest, nil
+}
+
+func missingPathError(input, expanded string) error {
+	display := input
+	if display == "" {
+		display = "."
+	}
+	if suggestion := caseSuggestion(expanded); suggestion != "" {
+		if strings.HasPrefix(input, "~") {
+			suggestion = homeRelativePath(suggestion)
+		}
+		return terminal.NewMessage("there's no file or folder at ", display, ". Did you mean ", suggestion, "?")
+	}
+	punctuation := "."
+	if display == "." {
+		punctuation = ""
+	}
+	return terminal.NewMessage("there's no file or folder at ", display, punctuation, " Check the path and try again.")
+}
+
+func caseSuggestion(path string) string {
+	windows := filepath.Separator == '\\'
+	relativeOutput := false
+	relativeBase := ""
+	if windows {
+		path = strings.ReplaceAll(path, "/", `\`)
+		volume := filepath.VolumeName(path)
+		relativeOutput = !filepath.IsAbs(path) && volume == "" && !hasWindowsRootWithoutVolume(path, volume)
+		if relativeOutput {
+			var err error
+			relativeBase, err = filepath.Abs(".")
+			if err != nil {
+				return ""
+			}
+		}
+		var err error
+		path, err = filepath.Abs(path)
+		if err != nil {
+			return ""
+		}
+	}
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(path, volume)
+	absolute := filepath.IsAbs(path)
+	rootedWithoutVolume := hasWindowsRootWithoutVolume(path, volume)
+	current := ""
+	if rootedWithoutVolume {
+		cwd, err := physicalWorkingDirectory()
+		if err != nil {
+			return ""
+		}
+		current = volumeRoot(cwd)
+		rest = strings.TrimLeft(rest, string(filepath.Separator))
+		absolute = true
+	}
+	switch {
+	case rootedWithoutVolume:
+	case absolute:
+		current = volume + string(filepath.Separator)
+		rest = strings.TrimLeft(rest, string(filepath.Separator))
+	case volume != "":
+		cwd, err := os.Getwd()
+		if err != nil {
+			return ""
+		}
+		if volume == filepath.VolumeName(cwd) {
+			current = cwd
+		} else {
+			current, err = filepath.Abs(volume + ".")
+			if err != nil {
+				return ""
+			}
+		}
+		current, err = filepath.EvalSymlinks(current)
+		if err != nil {
+			return ""
+		}
+	default:
+		base, err := physicalWorkingDirectory()
+		if err != nil {
+			return ""
+		}
+		relativeBase = base
+		current = relativeBase
+		relativeOutput = true
 	}
 
-	filesTotal := uint64(1)
-	if info.IsDir() {
-		report.folder = true
-		filesTotal = 0
-		emptyFiles, err := fsWalker(path, opts.ignoreHidden, func(_ string, fi os.FileInfo) {
-			report.bytes += uint64(fi.Size()) // #nosec G115 -- a walked file's size is never negative
-			filesTotal++
+	changed := false
+	for _, part := range strings.Split(rest, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			resolved, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return ""
+			}
+			current = filepath.Dir(resolved)
+			continue
+		}
+
+		entries, err := os.ReadDir(current)
+		if err != nil {
+			return ""
+		}
+		match := ""
+		exact := false
+		for _, entry := range entries {
+			if entry.Name() == part {
+				match, exact = entry.Name(), true
+				break
+			}
+			if strings.EqualFold(entry.Name(), part) {
+				if match != "" {
+					return ""
+				}
+				match = entry.Name()
+			}
+		}
+		if match == "" {
+			return ""
+		}
+		if !exact {
+			changed = true
+		}
+		current = filepath.Join(current, match)
+	}
+	if changed {
+		if relativeOutput {
+			suggestion, err := filepath.Rel(relativeBase, current)
+			if err != nil {
+				return ""
+			}
+			if strings.HasPrefix(suggestion, "~") {
+				suggestion = "." + string(filepath.Separator) + suggestion
+			}
+			return suggestion
+		}
+		return filepath.Clean(current)
+	}
+	return ""
+}
+
+func homeRelativePath(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	rel, err := filepath.Rel(home, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return path
+	}
+	if rel == "." {
+		return "~"
+	}
+	return filepath.Join("~", rel)
+}
+
+func canonicalPath(path string) string {
+	if resolved, err := resolvePath(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	absolute, err := filepath.Abs(path)
+	if err == nil {
+		path = absolute
+	}
+	return filepath.Clean(path)
+}
+
+type fileFingerprint struct {
+	size    int64
+	modTime int64
+	mode    os.FileMode
+}
+
+type fileSet struct {
+	paths map[string]struct{}
+	files map[fileFingerprint][]os.FileInfo
+}
+
+func newFileSet() *fileSet {
+	return &fileSet{
+		paths: make(map[string]struct{}),
+		files: make(map[fileFingerprint][]os.FileInfo),
+	}
+}
+
+func (s *fileSet) add(path string, info os.FileInfo) bool {
+	key := canonicalPath(path)
+	if _, ok := s.paths[key]; ok {
+		return false
+	}
+	if info == nil {
+		info, _ = os.Stat(path)
+	}
+	if info != nil {
+		fingerprint := fileFingerprint{size: info.Size(), modTime: info.ModTime().UnixNano(), mode: info.Mode()}
+		for _, seen := range s.files[fingerprint] {
+			if os.SameFile(info, seen) {
+				s.paths[key] = struct{}{}
+				return false
+			}
+		}
+		s.files[fingerprint] = append(s.files[fingerprint], info)
+	}
+	s.paths[key] = struct{}{}
+	return true
+}
+
+func markSeenIfNeeded(seen *fileSet, path string, info os.FileInfo, needed bool) bool {
+	return !needed || seen.add(path, info)
+}
+
+func markLinkSeen(seen map[string]struct{}, path string) bool {
+	absolute, err := filepath.Abs(path)
+	if err == nil {
+		path = absolute
+	}
+	key := filepath.Clean(path)
+	if _, ok := seen[key]; ok {
+		return false
+	}
+	seen[key] = struct{}{}
+	return true
+}
+
+func markLinkSeenIfNeeded(seen map[string]struct{}, path string, needed bool) bool {
+	return !needed || markLinkSeen(seen, path)
+}
+
+// scan sends the files at a path to the API and collects the results.
+func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanReport, error) {
+	paths := opts.paths
+	if len(paths) == 0 {
+		paths = []string{opts.path}
+	}
+	report := &scanReport{
+		path:        paths[0],
+		profileName: opts.profileName,
+		async:       opts.async,
+		multi:       len(paths) > 1,
+		folder:      len(paths) > 1,
+		everyFile:   opts.everyFile,
+		archives:    opts.archive.enabled(),
+		timings:     &perfReport{},
+	}
+
+	roots := make([]scanRoot, 0, len(paths))
+	for _, path := range paths {
+		root, err := prepareScanRoot(path)
+		if err != nil {
+			return nil, err
+		}
+		roots = append(roots, root)
+		if root.folder {
+			report.folder = true
+		}
+	}
+	report.path = roots[0].path
+	for _, root := range roots {
+		if root.folder || opts.ignoreHidden && root.hiddenAlias() {
+			continue
+		}
+		if err := validateReadableFile(root.walkPath, root.info); err != nil {
+			return nil, err
+		}
+	}
+
+	var seen *fileSet
+	var seenLinks map[string]struct{}
+	if report.multi {
+		seen = newFileSet()
+		seenLinks = make(map[string]struct{})
+	}
+	var filesTotal uint64
+	var directEmptyFiles uint64
+	for _, root := range roots {
+		if !root.folder {
+			switch {
+			case opts.ignoreHidden && root.hiddenAlias():
+				if len(roots) == 1 {
+					report.skipped = "hidden"
+				}
+				continue
+			case root.info.Size() == 0:
+				if len(roots) == 1 {
+					report.skipped = "empty"
+				} else if markSeenIfNeeded(seen, root.walkPath, root.info, report.multi) {
+					directEmptyFiles++
+				}
+				continue
+			}
+			if markSeenIfNeeded(seen, root.walkPath, root.info, report.multi) {
+				filesTotal++
+				report.bytes += uint64(root.info.Size()) // #nosec G115 -- a file's size is never negative
+			}
+			continue
+		}
+
+		uniqueEmptyFiles := uint64(0)
+		_, err := walkScanRoot(context.Background(), root, opts.ignoreHidden, walkHandlers{
+			file: func(path string, fi os.FileInfo) {
+				if markSeenIfNeeded(seen, path, fi, report.multi) {
+					report.bytes += uint64(fi.Size()) // #nosec G115 -- a file's size is never negative
+					filesTotal++
+				}
+			},
+			validate: validateReadableFile,
+			empty: func(path string, info os.FileInfo) {
+				if markSeenIfNeeded(seen, path, info, report.multi) {
+					uniqueEmptyFiles++
+				}
+			},
+			symlinkDir: func(path string) {
+				if markLinkSeenIfNeeded(seenLinks, path, report.multi) {
+					report.symlinkDirs++
+				}
+			},
 		})
 		if err != nil {
-			return nil, fmt.Errorf("can't read everything in %s, so nothing was sent: %w", path, err)
+			return nil, fmt.Errorf("can't read everything in %s, so nothing was sent: %w", root.path, err)
 		}
-		report.emptyFiles = uint64(emptyFiles) // #nosec G115 -- a count
-	} else {
-		switch {
-		case opts.ignoreHidden && strings.HasPrefix(filepath.Base(path), "."):
-			report.skipped = "hidden"
-		// the API rejects empty content with a 400, so there is nothing to learn
-		// from sending it
-		case info.Size() == 0:
-			report.skipped = "empty"
-		}
-		if report.skipped != "" {
-			// an empty file has a size, zero, and a hidden one can be empty too
-			skipped := emptyRecord(opts.path)
-			skipped.contentLength = uint64(info.Size()) // #nosec G115 -- never negative
-			report.notScanned = append(report.notScanned, skipped)
-			slog.Debug("skipping file", "path", path, "reason", report.skipped)
-			return report, nil
-		}
-		report.bytes = uint64(info.Size()) // #nosec G115 -- a regular file's size is never negative
+		report.emptyFiles += uniqueEmptyFiles
+	}
+	report.emptyFiles += directEmptyFiles
+
+	if report.skipped != "" {
+		skipped := notScannedRecord(roots[0].path, roots[0].info.Size())
+		report.notScanned = append([]resultRecord{skipped}, report.notScanned...)
+		slog.Debug("skipping file", "path", roots[0].path, "reason", report.skipped)
+		return report, nil
+	}
+	if !report.folder && len(roots) == 1 && filesTotal == 0 {
+		return report, nil
 	}
 
 	// Progress is measured in bytes handed to the transport rather than in files
 	// completed, so that a single large file, or a directory of a few of them,
 	// advances smoothly instead of flipping from 0 to 100%.
-	tracker := newProgressTracker(ctx, report.folder, opts.async, filesTotal, report.bytes, filepath.Base(path))
+	name := filepath.Base(report.path)
+	if report.multi {
+		name = "paths"
+	}
+	tracker := newProgressTracker(ctx, report.folder, opts.async, filesTotal, report.bytes, name)
 	defer tracker.stop()
 
 	// With --archive-password the totals above count the archives themselves: an
@@ -337,7 +795,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	// what the goroutine that reads the files finds. The folder can have changed
 	// since it was counted, so only this walk knows which files there are.
 	var notScanned []resultRecord
-	var emptyFiles int
+	var emptyFiles uint64
 	walkCtx := feedCtx
 	if opts.everyFile {
 		feed.onEmptyEntry = func(name string) { notScanned = append(notScanned, emptyRecord(name)) }
@@ -354,20 +812,71 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 				notScanned = append(notScanned, r)
 			}
 		}
-		emptyFiles, report.walkErr = walkFiles(walkCtx, path, opts.ignoreHidden, walkHandlers{
-			file: func(filePath string, fi os.FileInfo) {
-				r := resultRecord{path: filePath}
-				if fi.Mode().IsRegular() {
-					r.setSize(fi.Size())
+		var seenFeed, seenSkipped *fileSet
+		if report.multi {
+			seenFeed = newFileSet()
+			seenSkipped = newFileSet()
+		}
+		for _, root := range roots {
+			if !root.folder {
+				if opts.ignoreHidden && root.hiddenAlias() {
+					if opts.everyFile && markSeenIfNeeded(seenSkipped, root.walkPath, root.info, report.multi) {
+						notScanned = append(notScanned, notScannedRecord(root.path, root.info.Size()))
+					}
+					continue
 				}
-				left(r, feedCtx.Err() == nil && feed.feed(filePath, int64(r.contentLength))) // #nosec G115 -- it was an int64
-			},
-			empty: func(filePath string) { left(emptyRecord(filePath), false) },
-			// reported like any other file that can't be read
-			unreadable: func(filePath string, err error) {
-				left(resultRecord{path: filePath}, feedCtx.Err() == nil && feed.send(workItem{name: filePath, err: err}))
-			},
-		})
+				if root.info.Size() == 0 {
+					if markSeenIfNeeded(seenFeed, root.walkPath, root.info, report.multi) {
+						emptyFiles++
+						if opts.everyFile {
+							notScanned = append(notScanned, notScannedRecord(root.path, root.info.Size()))
+						}
+					}
+					continue
+				}
+				if !markSeenIfNeeded(seenFeed, root.walkPath, root.info, report.multi) {
+					continue
+				}
+				r := resultRecord{path: root.path}
+				if root.info.Mode().IsRegular() {
+					r.setSize(root.info.Size())
+				}
+				left(r, feedCtx.Err() == nil && feed.feedNamed(root.walkPath, root.path, int64(r.contentLength))) // #nosec G115 -- it was an int64
+				continue
+			}
+
+			_, err := walkScanRoot(walkCtx, root, opts.ignoreHidden, walkHandlers{
+				file: func(filePath string, fi os.FileInfo) {
+					if !markSeenIfNeeded(seenFeed, filePath, fi, report.multi) {
+						return
+					}
+					displayPath := root.displayPath(filePath)
+					r := resultRecord{path: displayPath}
+					if fi.Mode().IsRegular() {
+						r.setSize(fi.Size())
+					}
+					left(r, feedCtx.Err() == nil && feed.feedNamed(filePath, displayPath, int64(r.contentLength))) // #nosec G115 -- it was an int64
+				},
+				empty: func(filePath string, info os.FileInfo) {
+					if markSeenIfNeeded(seenFeed, filePath, info, report.multi) {
+						emptyFiles++
+						left(emptyRecord(root.displayPath(filePath)), false)
+					}
+				},
+				// reported like any other file that can't be read
+				unreadable: func(filePath string, readErr error) {
+					if markSeenIfNeeded(seenFeed, filePath, nil, report.multi) {
+						displayPath := root.displayPath(filePath)
+						left(resultRecord{path: displayPath}, feedCtx.Err() == nil && feed.send(workItem{name: displayPath, path: filePath, err: readErr}))
+					}
+				},
+			})
+			if err != nil {
+				report.walkRoot = root.path
+				report.walkErr = fmt.Errorf("%s: %w", root.path, err)
+				break
+			}
+		}
 	}()
 
 	svc, err := newService(p, opts.concurrency)
@@ -405,7 +914,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 	report.notScanned = append(report.notScanned, notScanned...)
 	// without credits, the walk can have ended before it saw all of them
 	if report.folder && (!report.outOfCredits || opts.everyFile) {
-		report.emptyFiles = uint64(emptyFiles) // #nosec G115 -- a count
+		report.emptyFiles = emptyFiles
 	}
 	if total := tracker.files(); report.outOfCredits && total > report.files() {
 		report.notSent = total - report.files()
@@ -458,6 +967,14 @@ func (r *scanReport) sort() {
 // emptyRecord is a file that was not sent because there is nothing in it.
 func emptyRecord(path string) resultRecord { return resultRecord{path: path, sized: true} }
 
+func notScannedRecord(path string, size int64) resultRecord {
+	r := emptyRecord(path)
+	if size > 0 {
+		r.contentLength = uint64(size) // #nosec G115 -- file sizes are never negative
+	}
+	return r
+}
+
 // fsWalker calls handler for every file under root that is worth sending for
 // analysis, and reports how many empty files it skipped along the way. Empty
 // content is rejected by the API with a 400, so uploading it only buys an error.
@@ -465,11 +982,20 @@ func fsWalker(root string, ignoreHidden bool, handler func(path string, info os.
 	return walkFiles(context.Background(), root, ignoreHidden, walkHandlers{file: handler})
 }
 
+func walkScanRoot(ctx context.Context, root scanRoot, ignoreHidden bool, handle walkHandlers) (int, error) {
+	if ignoreHidden && root.hiddenAlias() {
+		return 0, nil
+	}
+	return walkFilesInternal(ctx, root.walkPath, ignoreHidden, false, handle)
+}
+
 // walkHandlers is what a walk calls for the files it comes across. All but file
 // can be nil.
 type walkHandlers struct {
-	file  func(path string, info os.FileInfo)
-	empty func(path string)
+	file       func(path string, info os.FileInfo)
+	validate   func(path string, info os.FileInfo) error
+	empty      func(path string, info os.FileInfo)
+	symlinkDir func(path string)
 	// unreadable gets the files that are in a folder but can't be looked at, for
 	// example because they were deleted just then
 	unreadable func(path string, err error)
@@ -477,6 +1003,10 @@ type walkHandlers struct {
 
 // walkFiles is fsWalker for a walk that ends early when ctx is done.
 func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkHandlers) (emptyFiles int, err error) {
+	return walkFilesInternal(ctx, root, ignoreHidden, true, handle)
+}
+
+func walkFilesInternal(ctx context.Context, root string, ignoreHidden, ignoreHiddenRoot bool, handle walkHandlers) (emptyFiles int, err error) {
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return filepath.SkipAll
@@ -484,7 +1014,7 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkH
 		if err != nil {
 			return err
 		}
-		if ignoreHidden && strings.HasPrefix(filepath.Base(path), ".") {
+		if ignoreHidden && (ignoreHiddenRoot || path != root) && strings.HasPrefix(filepath.Base(path), ".") {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -498,6 +1028,9 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkH
 		// d.Info can be as old as the list of the folder, on Windows it always is
 		info, err := os.Lstat(path)
 		if err != nil {
+			if handle.validate != nil {
+				return fmt.Errorf("can't inspect %s: %w", path, err)
+			}
 			// a file we cannot stat is one we cannot size or open; the walk
 			// carries on rather than failing the whole run over it
 			slog.Debug("can't look at file", "path", path, "error", err)
@@ -506,13 +1039,38 @@ func walkFiles(ctx context.Context, root string, ignoreHidden bool, handle walkH
 			}
 			return nil
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			targetInfo, err := os.Stat(path)
+			if err == nil && targetInfo.IsDir() {
+				if handle.symlinkDir != nil {
+					handle.symlinkDir(path)
+				}
+				return nil
+			}
+			if err != nil {
+				if handle.validate != nil {
+					return fmt.Errorf("can't follow file link %s: %w", path, err)
+				}
+				slog.Debug("can't follow file link", "path", path, "error", err)
+				if handle.unreadable != nil {
+					handle.unreadable(path, err)
+				}
+				return nil
+			}
+			info = targetInfo
+		}
 		if info.Size() == 0 {
 			slog.Debug("ignoring empty file", "path", path)
 			emptyFiles++
 			if handle.empty != nil {
-				handle.empty(path)
+				handle.empty(path, info)
 			}
 			return nil
+		}
+		if handle.validate != nil {
+			if err := handle.validate(path, info); err != nil {
+				return err
+			}
 		}
 
 		handle.file(path, info)

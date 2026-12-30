@@ -38,8 +38,15 @@ func printScan(r *scanReport, perf bool) {
 		printPerf()
 		return
 	case r.files() == 0:
-		terminal.Print("There are no files to scan in ", terminal.Clean(r.path), ".")
-		printCounts([]count{{r.emptyFiles, "empty, not scanned"}})
+		if r.multi {
+			terminal.Print("There are no files to scan in these paths.")
+		} else {
+			terminal.Print("There are no files to scan in ", terminal.Clean(r.path), ".")
+		}
+		printCounts([]count{
+			{r.emptyFiles, "empty, not scanned"},
+			{r.symlinkDirs, "linked directories, skipped"},
+		})
 		return
 	// an archive is one path, but holds several files
 	case !r.folder && r.files() == 1:
@@ -66,6 +73,7 @@ func printScan(r *scanReport, perf bool) {
 		{uint64(len(r.failed)), "failed"},
 		{r.cleanCount, "no findings"},
 		{r.emptyFiles, "empty, not scanned"},
+		{r.symlinkDirs, "linked directories, skipped"},
 	})
 	printPerf()
 }
@@ -109,6 +117,7 @@ func printOutOfCredits(r *scanReport) {
 		{uint64(len(r.sent)), "sent"},
 		{notSent, "not " + verb},
 		{r.emptyFiles, "empty, not " + verb},
+		{r.symlinkDirs, "linked directories, skipped"},
 	})
 	terminal.Print()
 	if len(r.sent) > 0 {
@@ -244,7 +253,10 @@ func printSent(r *scanReport) {
 	default:
 		terminal.Success("Sent " + what + ". The results aren't ready yet.")
 	}
-	printCounts([]count{{r.emptyFiles, "empty, not sent"}})
+	printCounts([]count{
+		{r.emptyFiles, "empty, not sent"},
+		{r.symlinkDirs, "linked directories, skipped"},
+	})
 	if len(r.sent) == 0 {
 		return
 	}

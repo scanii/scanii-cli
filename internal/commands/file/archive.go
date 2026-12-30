@@ -186,6 +186,10 @@ func (f *feeder) send(it workItem) bool {
 // feed sends what a walked file turns into, and reports false when the run
 // ended before all of it was sent. A size of zero is one that is not known.
 func (f *feeder) feed(p string, size int64) bool {
+	return f.feedNamed(p, p, size)
+}
+
+func (f *feeder) feedNamed(p, name string, size int64) bool {
 	f.cut = false
 	if f.archive.enabled() {
 		isZip, err := hasZipMagic(p)
@@ -194,11 +198,13 @@ func (f *feeder) feed(p string, size int64) bool {
 			slog.Debug("could not read file header", "path", p, "error", err)
 		}
 		if isZip {
-			f.expand(p, size)
+			f.expandNamed(p, name, size)
 			return !f.cut
 		}
 	}
 	item := pathItem(p)
+	item.name = name
+	item.filename = filepath.Base(name)
 	item.size = size
 	return f.send(item)
 }
@@ -243,6 +249,10 @@ func inspect(zf *zip.File) (info entryInfo, err error) {
 // expand sends one item for each file in the archive, or one failure for
 // the archive itself when it cannot be opened with the password or exceeds a limit.
 func (f *feeder) expand(archivePath string, size int64) {
+	f.expandNamed(archivePath, archivePath, size)
+}
+
+func (f *feeder) expandNamed(archivePath, displayPath string, size int64) {
 	count := 0
 	emit := func(it workItem) bool {
 		if count > 0 && f.onExtraItem != nil {
@@ -255,7 +265,7 @@ func (f *feeder) expand(archivePath string, size int64) {
 
 	fd, err := os.Open(archivePath) // #nosec G304 -- a file the user asked sc to scan
 	if err != nil {
-		fail(archivePath, fmt.Errorf("could not open archive: %w", err))
+		fail(displayPath, fmt.Errorf("could not open archive: %w", err))
 		return
 	}
 	defer func() { _ = fd.Close() }()
@@ -268,18 +278,18 @@ func (f *feeder) expand(archivePath string, size int64) {
 		zr, err = zip.NewReader(fd, size)
 		return err
 	}); err != nil {
-		fail(archivePath, fmt.Errorf("could not open archive: %w", err))
+		fail(displayPath, fmt.Errorf("could not open archive: %w", err))
 		return
 	}
 	if f.onArchiveRead != nil {
 		f.onArchiveRead(uint64(max(size, 0))) // #nosec G115 -- clamped at zero
 	}
 	if len(zr.File) > f.archive.maxEntries {
-		fail(archivePath, fmt.Errorf("archive has %d entries, more than --max-archive-entries (%d)", len(zr.File), f.archive.maxEntries))
+		fail(displayPath, fmt.Errorf("archive has %d entries, more than --max-archive-entries (%d)", len(zr.File), f.archive.maxEntries))
 		return
 	}
 
-	archiveName := filepath.Base(archivePath)
+	archiveName := filepath.Base(displayPath)
 	var archiveBytes int64
 	for _, zf := range zr.File {
 		if f.ctx.Err() != nil {
@@ -288,13 +298,13 @@ func (f *feeder) expand(archivePath string, size int64) {
 		}
 		info, err := inspect(zf)
 		if err != nil {
-			fail(archivePath, err)
+			fail(displayPath, err)
 			continue
 		}
 		if info.skip {
 			continue
 		}
-		name := archivePath + "!" + terminal.Clean(info.name)
+		name := displayPath + "!" + terminal.Clean(info.name)
 
 		held := f.weigh(info.declared)
 		if f.budget.Acquire(f.ctx, held) != nil {
@@ -308,7 +318,7 @@ func (f *feeder) expand(archivePath string, size int64) {
 		case errors.Is(err, zip.ErrPassword):
 			// the password is wrong for the whole archive, one failure says it all
 			f.budget.Release(held)
-			fail(archivePath, fmt.Errorf("could not decrypt archive, wrong password or corrupt archive: %w", err))
+			fail(displayPath, fmt.Errorf("could not decrypt archive, wrong password or corrupt archive: %w", err))
 			return
 		case err != nil:
 			f.budget.Release(held)
@@ -322,7 +332,7 @@ func (f *feeder) expand(archivePath string, size int64) {
 			}
 		case archiveBytes > f.archive.maxArchiveSize:
 			f.budget.Release(held)
-			fail(archivePath, fmt.Errorf("archive expands to more than --max-archive-size (%d bytes)", f.archive.maxArchiveSize))
+			fail(displayPath, fmt.Errorf("archive expands to more than --max-archive-size (%d bytes)", f.archive.maxArchiveSize))
 			return
 		default:
 			real := min(int64(len(data))+entryMemOverhead, f.archive.memory)
@@ -346,13 +356,13 @@ func (f *feeder) expand(archivePath string, size int64) {
 			continue
 		}
 		if archiveBytes > f.archive.maxArchiveSize {
-			fail(archivePath, fmt.Errorf("archive expands to more than --max-archive-size (%d bytes)", f.archive.maxArchiveSize))
+			fail(displayPath, fmt.Errorf("archive expands to more than --max-archive-size (%d bytes)", f.archive.maxArchiveSize))
 			return
 		}
 	}
 
 	if count == 0 {
-		fail(archivePath, errors.New("archive has no files to scan"))
+		fail(displayPath, errors.New("archive has no files to scan"))
 	}
 }
 

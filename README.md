@@ -270,6 +270,18 @@ Process all files in a directory with concurrent workers:
 sc files process /path/to/directory
 ```
 
+Pass several paths to scan them in one run. Shell globs work when the shell expands them, and a quoted `~` or `~/...` is expanded by `sc`:
+
+```shell
+sc files process ~/downloads/*
+sc files async "~/Documents"
+```
+
+The shell expands globs; `sc` does not expand `*` or environment variables such as `$HOME`.
+Directory links passed directly are scanned as directories. Links to directories inside a scanned
+folder are skipped to avoid loops and scanning outside the chosen folder; the summary counts them.
+Repeated paths to the same file are scanned once. All input paths are checked before any file is sent.
+
 Skip hidden files and attach metadata:
 
 ```shell
@@ -883,6 +895,8 @@ sc files process uploads --json | jq -e '.error == null and (.files | length > 0
 - `sha1` comes from the API. `sha256` is computed by `sc`, so it is `null` for `fetch` and `retrieve`, and for files that failed or were never sent.
 - `path` is the link for `fetch`, and `null` for `retrieve`. A path that isn't valid UTF-8 has `�` in place of the invalid bytes.
 - With `--archive-password`, the files in an archive are listed as `archive.zip!name`, twice if it holds two with the same name. An archive that wasn't read to its end because the credits ran out is also listed itself, as `not_scanned`.
+- A run over several paths uses the same JSON object, with all files in one sorted `files` list and one combined `summary`. `symlink_dirs_skipped` is included in `summary` when nonzero.
+- `summary.symlink_dirs_skipped` counts directory links skipped inside a selected directory. A directory link passed as an input is scanned.
 
 ### Errors
 
@@ -942,8 +956,8 @@ The text is meant for people and can change in any release, so don't parse it: u
 | `sc profile delete <name>` | Delete a profile |
 | `sc ping` | Test API connectivity |
 | `sc account` | Show account information |
-| `sc files process <path>` | Synchronous file/directory scan |
-| `sc files async <path>` | Asynchronous file/directory scan |
+| `sc files process <path...>` | Synchronous file/directory scan |
+| `sc files async <path...>` | Asynchronous file/directory scan |
 | `sc files fetch <url>` | Fetch and scan a remote URL |
 | `sc files retrieve <id>` | Retrieve a scan result |
 | `sc files delete <id>` | Delete a scan result |
