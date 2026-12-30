@@ -344,23 +344,12 @@ func prepareScanRoot(input string) (scanRoot, error) {
 }
 
 func resolvePath(path string) (string, error) {
-	volume := filepath.VolumeName(path)
-	if hasWindowsRootWithoutVolume(path, volume) {
-		cwd, err := physicalWorkingDirectory()
+	if path != "" && filepath.Separator == '\\' {
+		absolute, err := filepath.Abs(path)
 		if err != nil {
 			return "", err
 		}
-		path = volumeRoot(cwd) + strings.TrimLeft(path, `/\`)
-	} else if path != "" && volume != "" && !filepath.IsAbs(path) {
-		base, err := filepath.Abs(volume + ".")
-		if err != nil {
-			return "", err
-		}
-		base, err = filepath.EvalSymlinks(base)
-		if err != nil {
-			return "", err
-		}
-		path = appendPathPreservingComponents(base, strings.TrimPrefix(path, volume))
+		path = absolute
 	} else if path != "" && !filepath.IsAbs(path) {
 		cwd, err := physicalWorkingDirectory()
 		if err != nil {
@@ -406,7 +395,7 @@ func validateReadableFile(path string, info os.FileInfo) error {
 	if !info.Mode().IsRegular() {
 		return nil
 	}
-	file, err := os.Open(path)
+	file, err := os.Open(path) // #nosec G304 -- a file the user explicitly selected to scan
 	if err != nil {
 		return fmt.Errorf("can't read %s: %w", path, err)
 	}
@@ -466,15 +455,30 @@ func missingPathError(input, expanded string) error {
 }
 
 func caseSuggestion(path string) string {
-	if filepath.Separator == '\\' {
+	windows := filepath.Separator == '\\'
+	relativeOutput := false
+	relativeBase := ""
+	if windows {
 		path = strings.ReplaceAll(path, "/", `\`)
+		volume := filepath.VolumeName(path)
+		relativeOutput = !filepath.IsAbs(path) && volume == "" && !hasWindowsRootWithoutVolume(path, volume)
+		if relativeOutput {
+			var err error
+			relativeBase, err = filepath.Abs(".")
+			if err != nil {
+				return ""
+			}
+		}
+		var err error
+		path, err = filepath.Abs(path)
+		if err != nil {
+			return ""
+		}
 	}
 	volume := filepath.VolumeName(path)
 	rest := strings.TrimPrefix(path, volume)
 	absolute := filepath.IsAbs(path)
 	rootedWithoutVolume := hasWindowsRootWithoutVolume(path, volume)
-	relativeOutput := false
-	relativeBase := ""
 	current := ""
 	if rootedWithoutVolume {
 		cwd, err := physicalWorkingDirectory()

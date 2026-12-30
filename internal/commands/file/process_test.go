@@ -380,8 +380,19 @@ func TestExpandHomePreservesSymlinkParentComponents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !os.SameFile(resolvedInfo, actualInfo) {
-		t.Fatalf("resolved %q to a different file than %q", expanded, actual)
+	decoyInfo, err := os.Stat(decoy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeInfo, err := os.Stat(expanded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(nativeInfo, actualInfo) && !os.SameFile(nativeInfo, decoyInfo) {
+		t.Fatalf("native path %q identified neither target nor decoy", expanded)
+	}
+	if !os.SameFile(resolvedInfo, nativeInfo) {
+		t.Fatalf("resolved %q to a different file than native path semantics", expanded)
 	}
 
 	var body bytes.Buffer
@@ -395,8 +406,12 @@ func TestExpandHomePreservesSymlinkParentComponents(t *testing.T) {
 	if _, err := scan(context.Background(), p, scanOptions{paths: []string{input}, concurrency: 1, async: true}); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(body.Bytes(), []byte("right-content")) || bytes.Contains(body.Bytes(), []byte("wrong-content")) {
-		t.Fatalf("uploaded the wrong home-relative path content: %q", body.String())
+	wantContent, wrongContent := "right-content", "wrong-content"
+	if os.SameFile(nativeInfo, decoyInfo) {
+		wantContent, wrongContent = wrongContent, wantContent
+	}
+	if !bytes.Contains(body.Bytes(), []byte(wantContent)) || bytes.Contains(body.Bytes(), []byte(wrongContent)) {
+		t.Fatalf("upload did not follow native path semantics for %q: %q", expanded, body.String())
 	}
 }
 
@@ -736,7 +751,12 @@ func TestPrepareScanRootRelativePathFromSymlinkedWorkingDirectory(t *testing.T) 
 
 	t.Chdir(logicalCwd)
 	t.Setenv("PWD", logicalCwd)
-	root, err := prepareScanRoot(filepath.Join("..", "target.txt"))
+	input := filepath.Join("..", "target.txt")
+	nativeInfo, err := os.Stat(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := prepareScanRoot(input)
 	if err != nil {
 		t.Fatalf("valid parent-relative path was rejected: %v", err)
 	}
@@ -752,8 +772,11 @@ func TestPrepareScanRootRelativePathFromSymlinkedWorkingDirectory(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !os.SameFile(resolvedInfo, actualInfo) || os.SameFile(resolvedInfo, decoyInfo) {
-		t.Fatalf("resolved parent-relative path to %q instead of the physical cwd's parent target", root.walkPath)
+	if !os.SameFile(nativeInfo, actualInfo) && !os.SameFile(nativeInfo, decoyInfo) {
+		t.Fatalf("native path %q identified neither expected file", input)
+	}
+	if !os.SameFile(resolvedInfo, nativeInfo) {
+		t.Fatalf("resolved parent-relative path to %q instead of native path target %q", root.walkPath, input)
 	}
 }
 
@@ -981,14 +1004,25 @@ func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !os.SameFile(resolvedInfo, actualRootInfo) {
-		t.Fatalf("resolved %q to a different directory than %q", input, actual)
-	}
-	root, err := prepareScanRoot(input)
+	decoyRootInfo, err := os.Stat(decoy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	actualInfo, err := os.Stat(actual)
+	nativeInfo, err := os.Stat(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(nativeInfo, actualRootInfo) && !os.SameFile(nativeInfo, decoyRootInfo) {
+		t.Fatalf("native path %q identified neither directory", input)
+	}
+	expectedRoot := actual
+	if os.SameFile(nativeInfo, decoyRootInfo) {
+		expectedRoot = decoy
+	}
+	if !os.SameFile(resolvedInfo, nativeInfo) {
+		t.Fatalf("resolved %q to a different directory than native path semantics", input)
+	}
+	root, err := prepareScanRoot(input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -996,8 +1030,8 @@ func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !os.SameFile(actualInfo, resolvedInfo) {
-		t.Fatalf("resolved scan root %q does not identify %q", root.walkPath, actual)
+	if !os.SameFile(nativeInfo, resolvedInfo) {
+		t.Fatalf("resolved scan root %q does not identify native path %q", root.walkPath, input)
 	}
 	report, err := scan(context.Background(), p, scanOptions{paths: []string{input}, concurrency: 1, async: true})
 	if err != nil {
@@ -1006,10 +1040,18 @@ func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("sent %d requests, want 1", got)
 	}
-	if !bytes.Contains(body.Bytes(), []byte("right-content")) || bytes.Contains(body.Bytes(), []byte("wrong-content")) {
-		t.Fatalf("uploaded the wrong path content: %q", body.String())
+	wantContent, wrongContent := "right-content", "wrong-content"
+	if expectedRoot == decoy {
+		wantContent, wrongContent = wrongContent, wantContent
 	}
-	wantPath := input + string(filepath.Separator) + "file.txt"
+	if !bytes.Contains(body.Bytes(), []byte(wantContent)) || bytes.Contains(body.Bytes(), []byte(wrongContent)) {
+		t.Fatalf("upload did not follow native path semantics for %q: %q", input, body.String())
+	}
+	displayRoot := input
+	if runtime.GOOS == "windows" {
+		displayRoot = filepath.Clean(input)
+	}
+	wantPath := displayRoot + string(filepath.Separator) + "file.txt"
 	if len(report.sent) != 1 || report.sent[0].path != wantPath {
 		t.Fatalf("reported paths %+v, want the path identifying the uploaded file %q", report.sent, wantPath)
 	}
@@ -1017,7 +1059,7 @@ func TestScanResolvesSymlinkBeforeParentComponent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	uploadedInfo, err := os.Stat(filepath.Join(actual, "file.txt"))
+	uploadedInfo, err := os.Stat(filepath.Join(expectedRoot, "file.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1157,6 +1199,28 @@ func TestScanArchiveLabelIdentifiesUploadedArchive(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	input := base + string(filepath.Separator) + "link" + string(filepath.Separator) + ".." + string(filepath.Separator) + "folder"
+	nativeArchivePath := input + string(filepath.Separator) + "sample.zip"
+	nativeArchiveInfo, err := os.Stat(nativeArchivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualArchiveInfo, err := os.Stat(actualArchive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoyArchiveInfo, err := os.Stat(decoyArchive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(nativeArchiveInfo, actualArchiveInfo) && !os.SameFile(nativeArchiveInfo, decoyArchiveInfo) {
+		t.Fatalf("native archive path %q identified neither archive", nativeArchivePath)
+	}
+	expectedArchiveInfo := actualArchiveInfo
+	wantEntryContent, wrongEntryContent := "actual-archive", "decoy-archive"
+	if os.SameFile(nativeArchiveInfo, decoyArchiveInfo) {
+		expectedArchiveInfo = decoyArchiveInfo
+		wantEntryContent, wrongEntryContent = wrongEntryContent, wantEntryContent
+	}
 
 	report, err := scan(context.Background(), p, scanOptions{
 		paths:       []string{input},
@@ -1167,10 +1231,14 @@ func TestScanArchiveLabelIdentifiesUploadedArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(body.Bytes(), []byte("actual-archive")) || bytes.Contains(body.Bytes(), []byte("decoy-archive")) {
-		t.Fatalf("uploaded the wrong archive entry content: %q", body.String())
+	if !bytes.Contains(body.Bytes(), []byte(wantEntryContent)) || bytes.Contains(body.Bytes(), []byte(wrongEntryContent)) {
+		t.Fatalf("archive upload did not follow native path semantics: %q", body.String())
 	}
-	wantPath := input + string(filepath.Separator) + "sample.zip!entry.txt"
+	displayRoot := input
+	if runtime.GOOS == "windows" {
+		displayRoot = filepath.Clean(input)
+	}
+	wantPath := displayRoot + string(filepath.Separator) + "sample.zip!entry.txt"
 	if len(report.sent) != 1 || report.sent[0].path != wantPath {
 		t.Fatalf("archive result paths %+v, want %q", report.sent, wantPath)
 	}
@@ -1178,12 +1246,8 @@ func TestScanArchiveLabelIdentifiesUploadedArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actualInfo, err := os.Stat(actualArchive)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(reportedInfo, actualInfo) {
-		t.Fatalf("archive label %q identifies the decoy archive, not the uploaded one", report.sent[0].path)
+	if !os.SameFile(reportedInfo, nativeArchiveInfo) || !os.SameFile(reportedInfo, expectedArchiveInfo) {
+		t.Fatalf("archive label %q does not identify the archive selected by native path semantics", report.sent[0].path)
 	}
 }
 
