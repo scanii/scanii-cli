@@ -440,6 +440,43 @@ func TestWindowsDriveRootedPathUsesNativeVolume(t *testing.T) {
 	}
 }
 
+func TestWindowsDriveRelativePathUsesNativeVolume(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows path semantics")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tempDir := t.TempDir()
+	if filepath.VolumeName(tempDir) != filepath.VolumeName(cwd) {
+		t.Skip("temporary directory is on a different drive from the current directory")
+	}
+	t.Chdir(tempDir)
+	t.Setenv("PWD", tempDir)
+
+	file := filepath.Join(tempDir, "report.pdf")
+	if err := os.WriteFile(file, []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	driveRelative := filepath.VolumeName(tempDir) + "report.pdf"
+	root, err := prepareScanRoot(driveRelative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalInfo, err := os.Stat(driveRelative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedInfo, err := os.Stat(root.walkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(originalInfo, resolvedInfo) {
+		t.Fatalf("resolved drive-relative path %q to a different file", driveRelative)
+	}
+}
+
 func TestPrepareScanRootSuggestsCaseCorrection(t *testing.T) {
 	dir := t.TempDir()
 	actual := filepath.Join(dir, "Downloads")
@@ -559,6 +596,54 @@ func TestCaseSuggestionPreservesParentRelativePaths(t *testing.T) {
 				t.Fatalf("suggestion %q does not identify the %d-level parent-relative target", suggestion, levels)
 			}
 		})
+	}
+}
+
+func TestCaseSuggestionResolvesRelativeSymlinkBeforeParentComponents(t *testing.T) {
+	base := t.TempDir()
+	cwd := filepath.Join(base, "levels", "one", "two")
+	actualDir := filepath.Join(base, "Downloads")
+	decoyDir := filepath.Join(base, "levels", "one", "Downloads")
+	for _, dir := range []string{cwd, actualDir, decoyDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	actualFile := filepath.Join(actualDir, "File.txt")
+	decoyFile := filepath.Join(decoyDir, "File.txt")
+	for _, file := range []string{actualFile, decoyFile} {
+		if err := os.WriteFile(file, []byte(file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("..", filepath.Join(cwd, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	t.Chdir(cwd)
+	t.Setenv("PWD", cwd)
+	input := strings.Join([]string{"link", "..", "..", "downloads", "file.txt"}, string(filepath.Separator))
+	if _, err := os.Stat(input); err == nil {
+		t.Skip("filesystem is case-insensitive")
+	}
+	suggestion := caseSuggestion(input)
+	if suggestion == "" {
+		t.Fatal("expected a case-correction suggestion")
+	}
+	suggestedInfo, err := os.Stat(suggestion)
+	if err != nil {
+		t.Fatalf("suggestion %q is not an existing path: %v", suggestion, err)
+	}
+	actualInfo, err := os.Stat(actualFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoyInfo, err := os.Stat(decoyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(suggestedInfo, actualInfo) || os.SameFile(suggestedInfo, decoyInfo) {
+		t.Fatalf("suggestion %q does not identify the path reached through the relative symlink", suggestion)
 	}
 }
 

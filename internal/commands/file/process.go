@@ -344,15 +344,29 @@ func prepareScanRoot(input string) (scanRoot, error) {
 }
 
 func resolvePath(path string) (string, error) {
-	if !filepath.IsAbs(path) && filepath.VolumeName(path) == "" {
+	volume := filepath.VolumeName(path)
+	if hasWindowsRootWithoutVolume(path, volume) {
 		cwd, err := physicalWorkingDirectory()
 		if err != nil {
 			return "", err
 		}
-		if !os.IsPathSeparator(cwd[len(cwd)-1]) {
-			cwd += string(filepath.Separator)
+		path = volumeRoot(cwd) + strings.TrimLeft(path, `/\`)
+	} else if path != "" && volume != "" && !filepath.IsAbs(path) {
+		base, err := filepath.Abs(volume + ".")
+		if err != nil {
+			return "", err
 		}
-		path = cwd + path
+		base, err = filepath.EvalSymlinks(base)
+		if err != nil {
+			return "", err
+		}
+		path = appendPathPreservingComponents(base, strings.TrimPrefix(path, volume))
+	} else if path != "" && !filepath.IsAbs(path) {
+		cwd, err := physicalWorkingDirectory()
+		if err != nil {
+			return "", err
+		}
+		path = appendPathPreservingComponents(cwd, path)
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -361,12 +375,31 @@ func resolvePath(path string) (string, error) {
 	return filepath.Abs(resolved)
 }
 
+func hasWindowsRootWithoutVolume(path, volume string) bool {
+	return filepath.Separator == '\\' &&
+		volume == "" &&
+		len(path) > 0 &&
+		os.IsPathSeparator(path[0]) &&
+		(len(path) == 1 || !os.IsPathSeparator(path[1]))
+}
+
 func physicalWorkingDirectory() (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
 	return filepath.EvalSymlinks(cwd)
+}
+
+func volumeRoot(path string) string {
+	return filepath.VolumeName(path) + string(filepath.Separator)
+}
+
+func appendPathPreservingComponents(base, path string) string {
+	if os.IsPathSeparator(base[len(base)-1]) {
+		return base + path
+	}
+	return base + string(filepath.Separator) + path
 }
 
 func validateReadableFile(path string, info os.FileInfo) error {
@@ -438,18 +471,19 @@ func caseSuggestion(path string) string {
 	}
 	volume := filepath.VolumeName(path)
 	rest := strings.TrimPrefix(path, volume)
-	current := "."
 	absolute := filepath.IsAbs(path)
-	rootedWithoutVolume := false
-	if filepath.Separator == '\\' && volume == "" && strings.HasPrefix(rest, `\`) && !strings.HasPrefix(rest, `\\`) {
-		cwd, err := os.Getwd()
+	rootedWithoutVolume := hasWindowsRootWithoutVolume(path, volume)
+	relativeOutput := false
+	relativeBase := ""
+	current := ""
+	if rootedWithoutVolume {
+		cwd, err := physicalWorkingDirectory()
 		if err != nil {
 			return ""
 		}
-		current = filepath.VolumeName(cwd) + string(filepath.Separator)
+		current = volumeRoot(cwd)
 		rest = strings.TrimLeft(rest, string(filepath.Separator))
 		absolute = true
-		rootedWithoutVolume = true
 	}
 	switch {
 	case rootedWithoutVolume:
@@ -469,6 +503,18 @@ func caseSuggestion(path string) string {
 				return ""
 			}
 		}
+		current, err = filepath.EvalSymlinks(current)
+		if err != nil {
+			return ""
+		}
+	default:
+		base, err := physicalWorkingDirectory()
+		if err != nil {
+			return ""
+		}
+		relativeBase = base
+		current = relativeBase
+		relativeOutput = true
 	}
 
 	changed := false
@@ -477,13 +523,6 @@ func caseSuggestion(path string) string {
 			continue
 		}
 		if part == ".." {
-			if current == "." {
-				cwd, err := physicalWorkingDirectory()
-				if err != nil {
-					return ""
-				}
-				current = cwd
-			}
 			resolved, err := filepath.EvalSymlinks(current)
 			if err != nil {
 				return ""
@@ -519,6 +558,13 @@ func caseSuggestion(path string) string {
 		current = filepath.Join(current, match)
 	}
 	if changed {
+		if relativeOutput {
+			suggestion, err := filepath.Rel(relativeBase, current)
+			if err != nil {
+				return ""
+			}
+			return suggestion
+		}
 		return filepath.Clean(current)
 	}
 	return ""
