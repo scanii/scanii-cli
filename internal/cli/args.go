@@ -21,6 +21,17 @@ func OneArg(what, example string) cobra.PositionalArgs {
 	}
 }
 
+// OneOrMoreArgs requires at least one argument. What names the argument, as in
+// "file or folder", and example is one to show when it is missing.
+func OneOrMoreArgs(what, example string) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return terminal.NewMessage("which ", what, "? For example: ", terminal.Command(cmd.CommandPath()+" "+example))
+		}
+		return nil
+	}
+}
+
 // OptionalArg accepts no argument or one.
 func OptionalArg(what string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {

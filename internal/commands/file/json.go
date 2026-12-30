@@ -46,13 +46,14 @@ type fileJSON struct {
 }
 
 type summaryJSON struct {
-	Files      int   `json:"files"`
-	Findings   int   `json:"findings"`
-	NoFindings int   `json:"no_findings"`
-	Failed     int   `json:"failed"`
-	Pending    int   `json:"pending"`
-	NotScanned int   `json:"not_scanned"`
-	DurationMS int64 `json:"duration_ms"`
+	Files       int    `json:"files"`
+	Findings    int    `json:"findings"`
+	NoFindings  int    `json:"no_findings"`
+	Failed      int    `json:"failed"`
+	Pending     int    `json:"pending"`
+	NotScanned  int    `json:"not_scanned"`
+	SymlinkDirs uint64 `json:"symlink_dirs_skipped,omitempty"`
+	DurationMS  int64  `json:"duration_ms"`
 }
 
 type traceJSON struct {
@@ -150,11 +151,11 @@ func outcomes(list []resultRecord) []fileOutcome {
 
 // writeFiles writes the files along with their counts. stopped is what ended the
 // run, not what is wrong with one of the files.
-func writeFiles(p *profile.Profile, files []fileOutcome, took time.Duration, perf *perfJSON, stopped error) error {
+func writeFiles(p *profile.Profile, files []fileOutcome, took time.Duration, perf *perfJSON, stopped error, symlinkDirs uint64) error {
 	s := &scanJSON{
 		PlaceJSON:   p.Place(),
 		Files:       []fileJSON{},
-		Summary:     summaryJSON{Files: len(files), DurationMS: took.Milliseconds()},
+		Summary:     summaryJSON{Files: len(files), SymlinkDirs: symlinkDirs, DurationMS: took.Milliseconds()},
 		Performance: perf,
 		Error:       cli.NewJSONError(stopped),
 	}
@@ -202,7 +203,7 @@ func writeScan(p *profile.Profile, r *scanReport, perf bool) error {
 	case r.walkErr != nil:
 		stopped = r.walkFailure()
 	}
-	if err := writeFiles(p, files, r.elapsed, r.timings.json(perf), stopped); err != nil {
+	if err := writeFiles(p, files, r.elapsed, r.timings.json(perf), stopped, r.symlinkDirs); err != nil {
 		return err
 	}
 	if r.err() != nil {
@@ -214,7 +215,7 @@ func writeScan(p *profile.Profile, r *scanReport, perf bool) error {
 // writeOne writes the result of a file that was asked for by its link or its ID.
 // err is why there is no better one.
 func writeOne(p *profile.Profile, r *resultRecord, took time.Duration, perf *perfJSON, err error) error {
-	if writeErr := writeFiles(p, []fileOutcome{{r, r.outcome()}}, took, perf, err); writeErr != nil {
+	if writeErr := writeFiles(p, []fileOutcome{{r, r.outcome()}}, took, perf, err, 0); writeErr != nil {
 		return writeErr
 	}
 	if err != nil || r.err != nil {

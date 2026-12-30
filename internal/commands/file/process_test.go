@@ -1,10 +1,21 @@
 package file
 
 import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
+	"github.com/yeka/zip"
 )
 
 func TestFsWalkerSingleFile(t *testing.T) {
@@ -273,5 +284,219 @@ func TestFsWalkerSkipsEmptySingleFile(t *testing.T) {
 	}
 	if emptyFiles != 1 {
 		t.Fatalf("expected 1 empty file reported, got %d", emptyFiles)
+	}
+}
+
+func TestExpandHomePath(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for input, want := range map[string]string{
+		"~":           home,
+		"~/downloads": filepath.Join(home, "downloads"),
+		"$HOME/file":  "$HOME/file",
+		"./~":         "./~",
+	} {
+		got, err := expandHomePath(input)
+		if err != nil {
+			t.Fatalf("expandHomePath(%q): %v", input, err)
+		}
+		if got != want {
+			t.Errorf("expandHomePath(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestPrepareScanRootSuggestsCaseCorrection(t *testing.T) {
+	dir := t.TempDir()
+	actual := filepath.Join(dir, "Downloads")
+	if err := os.Mkdir(actual, 0700); err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(dir, "downloads")
+	if _, err := os.Stat(input); err == nil {
+		t.Skip("filesystem is case-insensitive")
+	}
+	_, err := prepareScanRoot(input)
+	if err == nil {
+		t.Fatal("expected a missing path error")
+	}
+	if !strings.Contains(err.Error(), "Did you mean "+actual+"?") {
+		t.Fatalf("case suggestion missing from %q", err)
+	}
+}
+
+func TestPrepareScanRootEmptyPath(t *testing.T) {
+	_, err := prepareScanRoot("")
+	if err == nil {
+		t.Fatal("expected an empty path error")
+	}
+	if want := "there's no file or folder at . Check the path and try again."; err.Error() != want {
+		t.Fatalf("got %q, want %q", err, want)
+	}
+}
+
+func TestProcessAndAsyncAcceptMultiplePaths(t *testing.T) {
+	profileName, metadata := "default", ""
+	perf := false
+	commands := []*cobra.Command{
+		processCommand(context.Background(), &profileName, &metadata, &perf),
+		asyncCommand(context.Background(), &profileName, &metadata, &perf),
+	}
+	for _, cmd := range commands {
+		if err := cmd.Args(cmd, []string{"first.txt", "second.txt"}); err != nil {
+			t.Errorf("%s rejected multiple paths: %v", cmd.Name(), err)
+		}
+		if err := cmd.Args(cmd, nil); err == nil {
+			t.Errorf("%s accepted no path", cmd.Name())
+		}
+	}
+}
+
+func TestScanMultiplePathsDeduplicatesAndPreflights(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		requests.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.txt")
+	second := filepath.Join(dir, "second.txt")
+	for _, path := range []string{first, second} {
+		if err := os.WriteFile(path, []byte("content"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := filepath.Join(dir, "first-link.txt")
+	if err := os.Symlink(first, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	report, err := scan(context.Background(), p, scanOptions{
+		paths:       []string{first, dir, alias, second},
+		concurrency: 1,
+		async:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("sent %d requests, want one per distinct file", got)
+	}
+	if got := len(report.sent); got != 2 {
+		t.Fatalf("reported %d submitted files, want 2", got)
+	}
+
+	missing := filepath.Join(dir, "missing.txt")
+	requests.Store(0)
+	_, err = scan(context.Background(), p, scanOptions{
+		paths:       []string{first, missing},
+		concurrency: 1,
+		async:       true,
+	})
+	if err == nil || !errors.Is(err, os.ErrNotExist) && !strings.Contains(err.Error(), "there's no file or folder") {
+		t.Fatalf("expected a missing path error, got %v", err)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("sent %d requests before rejecting the missing path", got)
+	}
+}
+
+func TestScanDirectorySymlinks(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		requests.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	target := filepath.Join(base, "linked")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "inside.txt")
+	if err := os.WriteFile(file, []byte("inside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "outside.txt"), []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "linked-directory")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	linkedRoot := filepath.Join(base, "root-link")
+	if err := os.Symlink(root, linkedRoot); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+
+	report, err := scan(context.Background(), p, scanOptions{
+		paths:       []string{root},
+		concurrency: 1,
+		async:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("scanned %d files, want only the file in the selected directory", got)
+	}
+	if report.symlinkDirs != 1 {
+		t.Fatalf("reported %d skipped linked directories, want 1", report.symlinkDirs)
+	}
+
+	report, err = scan(context.Background(), p, scanOptions{
+		paths:       []string{linkedRoot},
+		concurrency: 1,
+		async:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("scanned %d total files through the directory link, want one additional file", got)
+	}
+	if len(report.sent) != 1 || report.sent[0].path != filepath.Join(linkedRoot, "inside.txt") {
+		t.Fatalf("directory-link scan reported unexpected paths: %+v", report.sent)
+	}
+}
+
+func TestScanDuplicateArchivesWithPassword(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		requests.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"id":"abc"}`)
+	}))
+	defer server.Close()
+	p := &profile.Profile{Endpoint: strings.TrimPrefix(server.URL, "http://"), Credentials: "key:secret"}
+
+	archive := filepath.Join(t.TempDir(), "sample.zip")
+	writeZip(t, archive, zipEntry{name: "inside.txt", content: []byte("content"), method: zip.AES256Encryption})
+	report, err := scan(context.Background(), p, scanOptions{
+		paths:       []string{archive, archive},
+		concurrency: 1,
+		async:       true,
+		archive:     testArchiveOptions(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 1 || len(report.sent) != 1 {
+		t.Fatalf("archive duplicate produced %d requests and %d results, want 1 each", got, len(report.sent))
 	}
 }

@@ -113,6 +113,44 @@ func TestJSONShapes(t *testing.T) {
 	}
 }
 
+func TestJSONMultiplePathsUseOneCombinedReport(t *testing.T) {
+	c := newCLI(t)
+	endpoint := testutil.StartServer().Endpoint
+	c.createProfile(t, "", endpoint, "key:secret")
+	writeFile(t, filepath.Join(c.home, "uploads", "first.txt"), "first")
+	writeFile(t, filepath.Join(c.home, "uploads", "second.txt"), "second")
+
+	for _, command := range []string{"process", "async"} {
+		t.Run(command, func(t *testing.T) {
+			r := c.run(t, "files", command, "uploads/first.txt", "uploads/second.txt", "--json")
+			r.mustSucceed(t)
+			var doc struct {
+				Files   []map[string]any `json:"files"`
+				Summary struct {
+					Files      int `json:"files"`
+					NoFindings int `json:"no_findings"`
+					Pending    int `json:"pending"`
+				} `json:"summary"`
+			}
+			if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
+				t.Fatalf("invalid JSON: %v\n%s", err, r.stdout)
+			}
+			if len(doc.Files) != 2 || doc.Summary.Files != 2 {
+				t.Fatalf("got %d file records and summary count %d, want 2 in one report", len(doc.Files), doc.Summary.Files)
+			}
+			if command == "process" && doc.Summary.NoFindings != 2 {
+				t.Fatalf("got %d no-findings results, want 2", doc.Summary.NoFindings)
+			}
+			if command == "async" && doc.Summary.Pending != 2 {
+				t.Fatalf("got %d pending results, want 2", doc.Summary.Pending)
+			}
+			if r.stderr != "" {
+				t.Fatalf("unexpected stderr: %q", r.stderr)
+			}
+		})
+	}
+}
+
 // What the emulator does not do.
 func TestJSONFailures(t *testing.T) {
 	endpoint := api(t, func(w http.ResponseWriter, r *http.Request) {
