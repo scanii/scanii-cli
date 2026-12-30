@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -280,6 +281,52 @@ func TestOddProfileNamesCanStillBeListedAndDeleted(t *testing.T) {
 	r.mustSucceed(t)
 	r = c.run(t, "profile", "list", "qa team")
 	r.mustFail(t)
+}
+
+func TestLegacyProfileNamesCanStillBeLoadedListedAndDeleted(t *testing.T) {
+	c := newCLI(t)
+	names := []string{"", ".", ".."}
+	if runtime.GOOS != "windows" {
+		names = append(names, `odd\name`)
+	}
+	profileDir := filepath.Join(c.home, ".config", "scanii-cli")
+	for _, name := range names {
+		writeFile(t, filepath.Join(profileDir, name+".json"),
+			`{"endpoint":"api-us1.scanii.com","credentials":"key:secret"}`)
+	}
+
+	r := c.run(t, "profile", "list")
+	r.mustSucceed(t)
+	contains(t, r.stdout, "Profiles", "us1, Virginia, United States")
+	for _, name := range names {
+		r = c.run(t, "profile", "list", name)
+		r.mustSucceed(t)
+		r = c.run(t, "profile", "delete", name)
+		r.mustSucceed(t)
+		if _, err := os.Stat(filepath.Join(profileDir, name+".json")); !os.IsNotExist(err) {
+			t.Errorf("legacy profile %q was not deleted: %v", name, err)
+		}
+	}
+}
+
+func TestLeadingHyphenProfileHintsAreCopyable(t *testing.T) {
+	c := newCLI(t)
+	endpoint := testutil.StartServer().Endpoint
+	r := c.run(t, "--profile=-qa", "ping")
+	r.mustFail(t)
+	contains(t, r.stderr, "sc profile create -- -qa")
+
+	r = c.run(t, "profile", "create", "--", "-qa")
+	r.mustFail(t)
+	contains(t, r.stderr, "this asks questions", "sc profile create --endpoint api-us1.scanii.com --credentials KEY:SECRET -- -qa")
+
+	c.createProfile(t, "", endpoint, "key:secret")
+	r = c.run(t, "profile", "create", "--endpoint", endpoint, "--credentials", "key:secret", "--", "-qa")
+	r.mustSucceed(t)
+	r = c.run(t, "profile", "list")
+	r.mustSucceed(t)
+	contains(t, r.stdout, "sc --profile=-qa ping")
+	c.run(t, "--profile=-qa", "ping").mustSucceed(t)
 }
 
 func TestProfileListReportsNullProfileWithoutPanicking(t *testing.T) {

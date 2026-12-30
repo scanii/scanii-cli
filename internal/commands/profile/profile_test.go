@@ -180,9 +180,23 @@ func TestConfigPath(t *testing.T) {
 }
 
 func TestConfigPathRejectsEmptyAndTraversalNames(t *testing.T) {
-	for _, name := range []string{"", ".", "..", "../outside", `..\outside`, "nested/name"} {
+	names := []string{"../outside", "nested/name"}
+	if runtime.GOOS == "windows" {
+		names = append(names, `..\outside`)
+	}
+	for _, name := range names {
 		if path, err := ConfigPath(name); err == nil {
 			t.Errorf("ConfigPath(%q) = %q, want an error", name, path)
+		}
+	}
+	for _, name := range []string{"", ".", ".."} {
+		if _, err := ConfigPath(name); err != nil {
+			t.Errorf("ConfigPath(%q): %v", name, err)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if _, err := ConfigPath(`odd\name`); err != nil {
+			t.Errorf("ConfigPath of a Unix filename with a backslash: %v", err)
 		}
 	}
 }

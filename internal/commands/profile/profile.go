@@ -56,7 +56,7 @@ func createCommand() *cobra.Command {
 			if endpoint == "" && credentials == "" {
 				if terminal.IsJSON() {
 					return terminal.NewMessage("this asks questions, which JSON output has no place for. To save a key without questions, run:").
-						Line(2, terminal.Command(CreateHint(name)+" --endpoint api-us1.scanii.com --credentials KEY:SECRET --json"))
+						Line(2, terminal.Command(createHint(name, "--endpoint api-us1.scanii.com --credentials KEY:SECRET --json")))
 				}
 				return setUp(cmd.Context(), name)
 			}
@@ -199,15 +199,35 @@ func CommandFor(name, args string) string {
 	if name == DefaultProfileName {
 		return "sc " + args
 	}
-	return fmt.Sprintf("sc -p %s %s", shellQuote(terminal.Clean(name)), args)
+	nameArg := terminal.Clean(name)
+	if strings.HasPrefix(nameArg, "-") {
+		return fmt.Sprintf("sc --profile=%s %s", shellQuote(nameArg), args)
+	}
+	return fmt.Sprintf("sc -p %s %s", shellQuote(nameArg), args)
 }
 
 // CreateHint is the command that creates, or saves again, the named profile.
 func CreateHint(name string) string {
-	if name == DefaultProfileName {
-		return "sc profile create"
+	return createHint(name, "")
+}
+
+func createHint(name, options string) string {
+	command := "sc profile create"
+	if options != "" {
+		command += " " + options
 	}
-	return "sc profile create " + shellQuote(terminal.Clean(name))
+	if name == DefaultProfileName {
+		return command
+	}
+	nameArg := terminal.Clean(name)
+	if strings.HasPrefix(nameArg, "-") {
+		return command + " -- " + shellQuote(nameArg)
+	}
+	command = "sc profile create " + shellQuote(nameArg)
+	if options != "" {
+		command += " " + options
+	}
+	return command
 }
 
 func shellQuote(s string) string {
@@ -336,8 +356,8 @@ func ConfigDir() (string, error) {
 
 // ConfigPath returns the full path to a profile's JSON file.
 func ConfigPath(profileName string) (string, error) {
-	if err := validateProfileName(profileName); err != nil {
-		return "", err
+	if (profileName != "" && filepath.Base(profileName) != profileName) || filepath.VolumeName(profileName) != "" {
+		return "", terminal.NewMessage("profile names can't contain path separators.")
 	}
 	dir, err := ConfigDir()
 	if err != nil {
@@ -351,7 +371,7 @@ func validateProfileName(profileName string) error {
 		return terminal.NewMessage("profile names can't be empty.")
 	}
 	if profileName == "." || profileName == ".." ||
-		strings.ContainsAny(profileName, `/\\`) || filepath.VolumeName(profileName) != "" {
+		filepath.Base(profileName) != profileName || filepath.VolumeName(profileName) != "" {
 		return terminal.NewMessage("profile names can't contain path separators.")
 	}
 	return nil

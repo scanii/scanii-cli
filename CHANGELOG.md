@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- Malformed `null` profiles no longer panic; empty and path-containing names are rejected, and suggested commands quote names with spaces. Region selection drops pending pasted input, stopped commands explain Ctrl+C/SIGTERM, and the gops debug listener is no longer opened by default (#126).
+- Malformed `null` profiles no longer panic; empty and path-containing names are rejected, and suggested commands quote names with spaces. Region selection requires moving the highlight before Enter, stopped commands report Ctrl+C/SIGTERM, and the gops debug listener is no longer opened by default (#126).
 
 ## [1.15.1] — 2026-12-23
 
