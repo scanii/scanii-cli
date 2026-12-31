@@ -232,8 +232,8 @@ func throughBrowser(ctx context.Context, command []string, name, account string,
 				page = "canceled"
 			}
 		}
+		back.finish(page) // first, or a Ctrl+C that waited leaves the browser without a page
 		release()
-		back.finish(page)
 		return in, err
 	case <-time.After(browserTime):
 		return nil, terminal.NewMessage("sc didn't hear back from the browser in time.").
