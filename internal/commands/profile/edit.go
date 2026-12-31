@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -31,11 +30,7 @@ type Editor struct {
 func Edit(name string) (*Editor, error) { return edit(name, lockWait) }
 
 func edit(name string, wait time.Duration) (*Editor, error) {
-	path, err := ConfigPath(name)
-	if err != nil {
-		return nil, err
-	}
-	lock, err := lockFile(filepath.Join(filepath.Dir(path), "."+name+".lock"), wait, "this profile")
+	lock, err := lockProfile(name, wait)
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +44,14 @@ func edit(name string, wait time.Duration) (*Editor, error) {
 			Line(0, "To start over, delete it: ", terminal.Command(deleteHint(name)))
 	}
 	return &Editor{Profile: p, name: name, lock: lock}, nil
+}
+
+func lockProfile(name string, wait time.Duration) (*os.File, error) {
+	path, err := ConfigPath(name)
+	if err != nil {
+		return nil, err
+	}
+	return lockFile(filepath.Join(filepath.Dir(path), "."+name+".lock"), wait, "this profile")
 }
 
 // lockFile keeps other runs of sc from changing what the lock is for, until the
@@ -155,7 +158,7 @@ func removeFile(path string) error {
 func whenFree(change func() error) error {
 	for try := 1; ; try++ {
 		err := change()
-		if runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission) || try == 20 {
+		if err == nil || !isBusy(err) || try == 20 {
 			return err
 		}
 		time.Sleep(50 * time.Millisecond)

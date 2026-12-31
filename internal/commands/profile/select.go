@@ -188,6 +188,13 @@ func deselect(name string) (bool, error) {
 	if name == DefaultProfileName {
 		return false, nil
 	}
+	// first the profile, so that nobody creates it again during this, and then the
+	// selection. Whoever picks only takes the second.
+	profile, err := lockProfile(name, lockWait)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = profile.Close() }()
 	unlock, err := lockSelected()
 	if err != nil {
 		return false, err

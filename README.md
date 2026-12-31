@@ -169,7 +169,7 @@ If it doesn't open, open this link on this device:
   Region:         us1, Virginia, United States
 ```
 
-- `sc login` and `sc logout` are about your default profile. Add `-p NAME` for another one, and [`sc profile select`](#1-configure-a-profile) to use it from then on.
+- `sc login` and `sc logout` are about your default profile. Add `-p NAME` for another one, and [`sc profile select NAME`](#1-configure-a-profile) to use it from then on. After signing in to another profile, `sc login` shows both commands.
 - The browser has to be on this computer. In a container, over SSH or in a script, use an API key.
 - When you're signed in, you can scan files and get the results of your own scans. Other commands, such as `sc account` and `sc auth-token`, need an API key, which can be in another profile: `sc -p NAME auth-token create`.
 - A sign-in ends after 30 days, or after 7 days without use. `sc logout` ends it right away, and so does the "Sign out" button in User Settings on the site.

@@ -487,6 +487,10 @@ func Load(profileName string) (*Profile, error) {
 	if errors.Is(err, fs.ErrNotExist) || err == nil && config.unused() && len(config.Leftover) > 0 {
 		return nil, notThere(profileName)
 	}
+	var explained *terminal.Message
+	if err != nil && !errors.As(err, &explained) {
+		err = terminal.NewMessage("sc can't read the ", profileName, " profile: ", err, ".")
+	}
 	if err != nil {
 		return nil, err
 	}
