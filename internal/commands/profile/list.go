@@ -38,6 +38,9 @@ func printList(saved []named) {
 		uses := key
 		if p.SignIn != nil {
 			signedIn, uses = true, p.SignIn.Email+" on "+p.SignIn.AccountName
+			if p.SignIn.Ended() {
+				uses += " (sign-in has ended)"
+			}
 		} else {
 			withKey = append(withKey, i)
 		}
@@ -85,14 +88,19 @@ func shortKey(key string) string {
 
 // printSignIn shows the details of a profile that is signed in.
 func printSignIn(name string, p *Profile) {
-	ends := terminal.FormatDate(p.SignIn.Token.Expires.Format(time.RFC3339))
+	who := "Signed in as"
+	ends := terminal.Row{Name: "Ends", Value: terminal.FormatDate(p.SignIn.Token.Expires.Format(time.RFC3339)) + ", or after 7 days without use"}
+	if p.SignIn.Ended() {
+		who = "User"
+		ends = terminal.Row{Name: "Status", Value: "Sign-in has ended. To sign in again, run " + terminal.Strong(LoginHint(name)) + "."}
+	}
 	terminal.Print()
 	terminal.Print(terminal.Strong(terminal.Clean(name)))
 	terminal.Fields(14, []terminal.Row{
 		{Name: "Endpoint", Value: terminal.Clean(p.Endpoint)},
-		{Name: "Signed in as", Value: terminal.Clean(p.SignIn.Email)},
+		{Name: who, Value: terminal.Clean(p.SignIn.Email)},
 		{Name: "Account", Value: terminal.Clean(p.SignIn.AccountName)},
 		{Name: "Since", Value: terminal.FormatTime(p.CreatedAt.Format(time.RFC3339))},
-		{Name: "Ends", Value: ends + ", or after 7 days without use"},
+		ends,
 	})
 }

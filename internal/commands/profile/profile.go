@@ -22,6 +22,7 @@ import (
 	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/hosts"
+	"github.com/uvasoftware/scanii-cli/internal/portal"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
@@ -363,6 +364,17 @@ func isThisComputer(endpoint string) bool {
 
 // Client returns an API client for the profile's endpoint and credentials.
 func (c *Profile) Client(opts ...Option) (*client.Client, error) {
+	var token portal.Secret
+	if c.SignIn != nil {
+		var err error
+		if token, err = c.SignIn.token(context.Background(), c.name); err != nil {
+			return nil, err
+		}
+	}
+	return c.client(token, opts...)
+}
+
+func (c *Profile) client(token portal.Secret, opts ...Option) (*client.Client, error) {
 	scheme := "https"
 	if isThisComputer(c.Endpoint) {
 		scheme = "http"
@@ -376,13 +388,9 @@ func (c *Profile) Client(opts ...Option) (*client.Client, error) {
 		if err != nil {
 			return nil, terminal.NewMessage("this profile's file is damaged or was changed outside sc: ", err, ". Run ", terminal.Command(LoginHint(c.name)), " to sign in again.")
 		}
-		token, err := c.SignIn.token(context.Background(), c.name)
-		if err != nil {
-			return nil, err
-		}
 		dest = address + "/v2.2"
 		authorize = func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+string(token)) }
-		signedIn = append(signedIn, client.WithSignIn(c.SignIn.AccountName))
+		signedIn = append(signedIn, client.WithSignIn(c.SignIn.AccountName, c.noteAnswer()))
 	}
 
 	// a command that makes one request has nothing to pool, so the default is

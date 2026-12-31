@@ -127,6 +127,22 @@ func (s *site) set(change func()) {
 	change()
 }
 
+type refusal struct {
+	status int
+	code   string
+}
+
+func (s *site) refuseWith(answer refusal) {
+	s.set(func() {
+		s.refuse = func(w http.ResponseWriter, _ *http.Request) bool {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(answer.status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "refused", "code": answer.code})
+			return true
+		}
+	})
+}
+
 func (c *signInRunner) sc(t *testing.T, args ...string) result {
 	t.Helper()
 	return c.start(t, args...)()
@@ -467,6 +483,80 @@ func TestLoginAgainEndsTheOldSignIn(t *testing.T) {
 	}
 }
 
+// A sign-in that is over isn't one to keep, whether sc heard that before or not.
+func TestLoginAfterTheSignInEnded(t *testing.T) {
+	for _, told := range []bool{true, false} {
+		for _, answer := range []refusal{{401, "unknown_token"}, {401, "invalid_token"}, {403, "signed_out"}} {
+			t.Run(fmt.Sprintf("%s, told %v", answer.code, told), func(t *testing.T) {
+				c := newSignIns(t)
+				c.login(t).mustSucceed(t)
+				c.site.refuseWith(answer)
+				if told {
+					c.sc(t, "ping").mustFail(t)
+					r := c.sc(t, "profile", "list")
+					contains(t, r.stdout, "bob@example.com on Acme Inc (sign-in has ended)")
+					r = c.sc(t, "profile", "list", "default")
+					contains(t, r.stdout, "Sign-in has ended. To sign in again, run sc login.")
+					lacks(t, r.stdout, "Signed in as", "days without use")
+					contains(t, c.sc(t, "profile", "list", "--json").stdout, `"ended": true`)
+				}
+				go func() {
+					link := c.opened(t)
+					c.site.set(func() { c.site.refuse = nil })
+					back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
+				}()
+				out, code := c.screen(t, c.env, nil, "login")
+				if code != 0 {
+					t.Fatalf("exit code %d: %s", code, out)
+				}
+				contains(t, out, "Signed in as Bob Smith", "(same as last time)")
+				lacks(t, out, "is signed in as", "Sign in again?")
+				if got := c.kept(t); len(got) != 1 || got[0] != "scut_token2" {
+					t.Errorf("the store has %q", got)
+				}
+				lacks(t, c.sc(t, "profile", "list").stdout, "ended")
+			})
+		}
+	}
+}
+
+// Nothing but Scanii saying so ends a sign-in.
+func TestLoginAsksWhenTheSignInMayWork(t *testing.T) {
+	c := newSignIns(t)
+	c.login(t).mustSucceed(t)
+	asks := func(why string) {
+		t.Helper()
+		out, code := c.screen(t, c.env, [][2]string{{"[Y/n] ", "n\r"}}, "login")
+		if code != 0 {
+			t.Errorf("%s: exit code %d: %s", why, code, out)
+		}
+		contains(t, out, "is signed in as bob@example.com on Acme Inc.", "Nothing changed.")
+	}
+	for _, answer := range []refusal{{401, ""}, {403, "mfa_required"}, {403, "not_allowed"}, {403, "account_unavailable"}, {403, "unknown_token"},
+		{429, "too_many_requests"}, {500, ""}, {503, "unavailable"}} {
+		c.site.refuseWith(answer)
+		c.sc(t, "ping").mustFail(t)
+		asks(fmt.Sprint(answer))
+		lacks(t, c.sc(t, "profile", "list").stdout, "ended")
+	}
+	c.site.set(func() {
+		c.site.refuse = func(http.ResponseWriter, *http.Request) bool { time.Sleep(4 * time.Second); return false }
+	})
+	asks("too slow")
+	c.site.set(func() { c.site.refuse, c.site.down = nil, true })
+	asks("down")
+	c.site.set(func() { c.site.down = false })
+
+	// a region can take a moment to know a token
+	c.site.refuseWith(refusal{401, "unknown_token"})
+	c.sc(t, "ping").mustFail(t)
+	contains(t, c.sc(t, "profile", "list").stdout, "ended")
+	c.site.set(func() { c.site.refuse = nil })
+	c.sc(t, "ping").mustSucceed(t)
+	lacks(t, c.sc(t, "profile", "list").stdout, "ended")
+	asks("accepted again")
+}
+
 // The region of the last sign-in is used again, also after signing out, but only
 // for the same account.
 func TestLoginRemembersTheRegion(t *testing.T) {
@@ -653,16 +743,6 @@ func TestLockedStore(t *testing.T) {
 func TestSignInRefusals(t *testing.T) {
 	c := newSignIns(t)
 	c.login(t).mustSucceed(t)
-	refuse := func(status int, code string) {
-		c.site.set(func() {
-			c.site.refuse = func(w http.ResponseWriter, _ *http.Request) bool {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(status)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "refused", "code": code})
-				return true
-			}
-		})
-	}
 	file := writeFile(t, filepath.Join(c.home, "a.txt"), "hello")
 	for _, tc := range []struct {
 		status int
@@ -673,7 +753,7 @@ func TestSignInRefusals(t *testing.T) {
 		{403, "signed_out", "your sign-in has ended. Run sc login to sign in again."},
 		{403, "mfa_required", "Acme Inc requires two-factor authentication."},
 	} {
-		refuse(tc.status, tc.code)
+		c.site.refuseWith(refusal{tc.status, tc.code})
 		for _, args := range [][]string{{"ping"}, {"files", "retrieve", "x"}, {"files", "process", file}} {
 			r := c.sc(t, args...)
 			r.mustFail(t)

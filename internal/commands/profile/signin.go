@@ -4,10 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/hosts"
 	"github.com/uvasoftware/scanii-cli/internal/passwords"
 	"github.com/uvasoftware/scanii-cli/internal/portal"
@@ -23,6 +27,8 @@ type SignIn struct {
 	AccountName string      `json:"accountName"`
 	Session     string      `json:"session"`
 	Token       StoredToken `json:"token"`
+	// EndedAt is when Scanii said that the sign-in is over, or zero.
+	EndedAt time.Time `json:"endedAt,omitzero"`
 }
 
 // StoredToken says where a token is: in the password store under Entry, or right
@@ -34,6 +40,8 @@ type StoredToken struct {
 }
 
 const (
+	// checkTimeout is how long "sc login" waits to hear if a sign-in has ended.
+	checkTimeout = 3 * time.Second
 	// longestSignIn is how long a token can live, for an entry that sc never got
 	// to fill in.
 	longestSignIn = 30 * 24 * time.Hour
@@ -91,6 +99,74 @@ func (s *SignIn) token(ctx context.Context, name string) (portal.Secret, error) 
 			Line(0, "Unlock it and try again, or run ", terminal.Command(LoginHint(name)), " to sign in again.")
 	}
 	return token, nil
+}
+
+// Ended reports whether the sign-in is known to be over, without asking Scanii.
+func (s *SignIn) Ended() bool { return !s.EndedAt.IsZero() || !time.Now().Before(s.Token.Expires) }
+
+// SignInEnded asks Scanii whether the profile's sign-in is over. Without a clear
+// answer it goes by what sc heard before.
+func (c *Profile) SignInEnded(ctx context.Context) bool {
+	if !time.Now().Before(c.SignIn.Token.Expires) {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	token, err := c.SignIn.Token.read(ctx)
+	if errors.Is(err, passwords.ErrMissing) {
+		return true
+	}
+	if err != nil {
+		return c.SignIn.Ended()
+	}
+	api, err := c.client(token)
+	if err != nil {
+		return c.SignIn.Ended()
+	}
+	result, err := api.Ping(ctx)
+	if err != nil {
+		return c.SignIn.Ended()
+	}
+	return result.SignInEnded() || result.StatusCode != http.StatusOK && c.SignIn.Ended()
+}
+
+// noteAnswer returns what keeps EndedAt in the profile file right. It isn't for
+// the profile of an Editor, which has no name and is locked.
+func (c *Profile) noteAnswer() func(*client.Response) {
+	if c.name == "" {
+		return nil
+	}
+	var mu sync.Mutex
+	ended, session := !c.SignIn.EndedAt.IsZero(), c.SignIn.Session
+	return func(r *client.Response) {
+		now := r.SignInEnded()
+		if !now && r.StatusCode >= http.StatusBadRequest {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if now == ended {
+			return
+		}
+		ended = now
+		e, err := edit(c.name, 0)
+		if err != nil {
+			return
+		}
+		defer e.Close()
+		if e.SignIn == nil || e.SignIn.Session != session {
+			return
+		}
+		err = e.change(func() {
+			e.SignIn.EndedAt = time.Time{}
+			if now {
+				e.SignIn.EndedAt = time.Now()
+			}
+		})
+		if err != nil {
+			slog.Debug("the end of the sign-in wasn't noted", "error", err)
+		}
+	}
 }
 
 func signInEnded(name string) error {

@@ -24,6 +24,7 @@ type Client struct {
 	httpClient *http.Client
 	editors    []RequestEditorFn
 	signedInTo string
+	answered   func(*Response)
 }
 
 // New creates a new Client with the given base URL and options.
@@ -65,10 +66,11 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 }
 
 // WithSignIn is for requests with the token of a sign-in to an account, which
-// only ever goes to the address the client was made for.
-func WithSignIn(account string) ClientOption {
+// only ever goes to the address the client was made for. Each answer goes to
+// answered, from any goroutine.
+func WithSignIn(account string, answered func(*Response)) ClientOption {
 	return func(c *Client) error {
-		c.signedInTo = account
+		c.signedInTo, c.answered = account, answered
 		return nil
 	}
 }
@@ -99,6 +101,13 @@ type Response struct {
 // tells them apart.
 func (r *Response) OutOfCredits() bool {
 	return r.StatusCode == http.StatusForbidden && strings.Contains(strings.ToLower(r.Reason), "out of credits")
+}
+
+// SignInEnded reports whether the API said that the sign-in is over. No other
+// refusal means that, and neither does an answer from something in between.
+func (r *Response) SignInEnded() bool {
+	return r.SignedInTo != "" && (r.StatusCode == http.StatusUnauthorized && (r.Code == "unknown_token" || r.Code == "invalid_token") ||
+		r.StatusCode == http.StatusForbidden && r.Code == "signed_out")
 }
 
 // RequestID returns the API's identifier for the request, or an empty string if
@@ -260,6 +269,9 @@ func (c *Client) do(ctx context.Context, method, path, contentType string, body 
 				r.Reason = *er.Error
 			}
 		}
+	}
+	if c.answered != nil {
+		c.answered(r)
 	}
 	return r, data, nil
 }

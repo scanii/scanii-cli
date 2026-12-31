@@ -99,7 +99,7 @@ func login(ctx context.Context, name string, opts options) error {
 		return err
 	}
 	defer e.Close()
-	if ok, err := mayReplace(e.Profile, name); !ok {
+	if ok, err := mayReplace(ctx, e.Profile, name); !ok {
 		return err
 	}
 
@@ -147,8 +147,9 @@ func login(ctx context.Context, name string, opts options) error {
 // brief: the next run goes on.
 func tidy(ctx context.Context, e *profile.Editor) bool { return e.Tidy(ctx, 5*time.Second) }
 
-// mayReplace asks before a sign-in takes the place of what the profile has.
-func mayReplace(p *profile.Profile, name string) (bool, error) {
+// mayReplace asks before a sign-in takes the place of what the profile has. One
+// that has ended is no loss.
+func mayReplace(ctx context.Context, p *profile.Profile, name string) (bool, error) {
 	which := "Your default profile"
 	if name != profile.DefaultProfileName {
 		which = "Your " + terminal.Clean(name) + " profile"
@@ -157,7 +158,7 @@ func mayReplace(p *profile.Profile, name string) (bool, error) {
 	var question string
 	preferred := false
 	switch {
-	case p.SignIn != nil && time.Now().Before(p.SignIn.Token.Expires):
+	case p.SignIn != nil && !p.SignInEnded(ctx):
 		question, preferred = "Sign in again?", true
 		which += " is signed in as " + terminal.Clean(p.SignIn.Email) + " on " + terminal.Clean(p.SignIn.AccountName) + "."
 	case p.Credentials != "":

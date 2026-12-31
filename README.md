@@ -959,7 +959,7 @@ With `--perf`, the `sc files` commands add `performance`: `requests`, `reused_co
 
 `sc server`, `sc completion` and help have no result to print, so they fail with an error when used with the flag.
 
-A profile has either a key or a sign-in: `api_key` is `null` for one that is signed in, and `signed_in` is `null` for one with a key. `signed_in` has `email`, `name`, `account_id`, `account_name` and `expires_at`.
+A profile has either a key or a sign-in: `api_key` is `null` for one that is signed in, and `signed_in` is `null` for one with a key. `signed_in` has `email`, `name`, `account_id`, `account_name`, `expires_at` and `ended`, which is `true` once `sc` knows that the sign-in is over.
 
 ## Colors and scripts
 

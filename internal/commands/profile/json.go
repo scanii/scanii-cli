@@ -29,13 +29,15 @@ type SignedInJSON struct {
 	AccountID   string `json:"account_id"`
 	AccountName string `json:"account_name"`
 	ExpiresAt   string `json:"expires_at"`
+	// Ended is whether sc knows that the sign-in is over
+	Ended bool `json:"ended"`
 }
 
 // Who is what JSON output shows for the profile's key and for its sign-in.
 func (c *Profile) Who() (apiKey *string, signedIn *SignedInJSON) {
 	if s := c.SignIn; s != nil {
 		return nil, &SignedInJSON{Email: s.Email, Name: s.Name, AccountID: s.AccountID, AccountName: s.AccountName,
-			ExpiresAt: s.Token.Expires.UTC().Format(time.RFC3339)}
+			ExpiresAt: s.Token.Expires.UTC().Format(time.RFC3339), Ended: s.Ended()}
 	}
 	key := c.APIKey()
 	return &key, nil
