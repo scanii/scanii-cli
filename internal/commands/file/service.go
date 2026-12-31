@@ -116,24 +116,27 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 			}
 
 			opts := opts
+			onBytes := countOnce(opts.onBytes)
 			for attempt := 1; ; attempt++ {
 				if err := pace.start(ctx); err != nil {
 					r.err = err
 					break
 				}
 				if outOfCredits.Load() {
-					pace.done(nil, attempt)
+					pace.end(false)
 					r.err = errOutOfCredits
 					break
 				}
+				opts.onBytes = onBytes()
 				sent, limited := s.send(ctx, item, r, opts)
-				wait, again := pace.done(limited, attempt)
-				if !again {
-					r = sent
-					break
+				if limited == nil {
+					pace.end(sent.err == nil)
+				} else if pace.refused(limited, attempt) {
+					slog.Debug("too many requests, trying again", "path", path)
+					continue
 				}
-				slog.Debug("too many requests, trying again", "path", path, "wait", wait)
-				opts.onBytes = nil // the first try counted them
+				r = sent
+				break
 			}
 			if errors.Is(r.err, errOutOfCredits) {
 				outOfCredits.Store(true)

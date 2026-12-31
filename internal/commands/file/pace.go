@@ -2,6 +2,7 @@ package file
 
 import (
 	"context"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
@@ -9,12 +10,16 @@ import (
 	"time"
 
 	"github.com/uvasoftware/scanii-cli/internal/client"
+	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
 const (
 	// maxAttempts is how often one file is sent before a 429 is its result.
 	maxAttempts = 8
-	maxPause    = 2 * time.Minute
+	// maxStuck is how long a scan goes on without any file getting through. After
+	// that every 429 is a result, so that a script doesn't hang for hours.
+	maxStuck = 5 * time.Minute
+	maxPause = 2 * time.Minute
 )
 
 // pace slows a scan down when the API says there are too many requests: all
@@ -26,13 +31,23 @@ type pace struct {
 	most     float64
 	inFlight int
 	until    time.Time
+	// stuckSince is the first 429 after the last file that went through
+	stuckSince time.Time
+	gaveUp     bool
+	told       bool
+	// say prints a message for people
+	say func(message string)
 	// changed is closed and replaced when a file can have its turn
 	changed chan struct{}
 }
 
+// newPace starts with most files at once, any number when it is negative.
 func newPace(most int) *pace {
-	most = max(most, 1)
-	return &pace{limit: float64(most), most: float64(most), changed: make(chan struct{})}
+	limit := float64(most)
+	if most < 0 {
+		limit = math.MaxInt32
+	}
+	return &pace{limit: limit, most: limit, say: terminal.Say, changed: make(chan struct{})}
 }
 
 // start waits for the turn of a file.
@@ -48,46 +63,75 @@ func (p *pace) start(ctx context.Context) error {
 		changed := p.changed
 		p.mu.Unlock()
 
-		timer := time.NewTimer(max(pause, 0))
-		wake := timer.C
-		if pause <= 0 {
-			wake = nil
+		var wake <-chan time.Time
+		if pause > 0 {
+			wake = time.After(pause)
 		}
 		select {
 		case <-changed:
 		case <-wake:
 		case <-ctx.Done():
-			timer.Stop()
 			return ctx.Err()
 		}
-		timer.Stop()
 	}
 }
 
-// done ends the turn of a file. limited is the API's answer when it was a 429,
-// and again whether to send the file once more after the wait.
-func (p *pace) done(limited *client.Response, attempt int) (wait time.Duration, again bool) {
+// end ends the turn of a file that isn't sent again. through is whether the API
+// took it.
+func (p *pace) end(through bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	defer func() {
-		close(p.changed)
-		p.changed = make(chan struct{})
-	}()
 	p.inFlight--
-	if limited == nil {
+	if through {
 		p.limit = min(p.limit+1/p.limit, p.most)
-		return 0, false
+		p.stuckSince, p.gaveUp = time.Time{}, false
 	}
-	wait = retryAfter(limited.Header, attempt)
+	p.wake()
+}
+
+// refused ends the turn of a file that the API answered with a 429, and reports
+// whether to send it once more.
+func (p *pace) refused(limited *client.Response, attempt int) (again bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	defer p.wake()
+	sent := float64(p.inFlight)
+	p.inFlight--
+
 	now := time.Now()
+	if p.stuckSince.IsZero() {
+		p.stuckSince = now
+	}
+	wait := retryAfter(limited.Header, attempt)
+	if !p.gaveUp && now.Add(wait).Sub(p.stuckSince) > maxStuck {
+		p.gaveUp, p.until = true, now
+		p.say("Scanii still gets too many requests, so sc stops trying again.")
+	}
+	if p.gaveUp {
+		return false
+	}
+
 	// the files that were on their way together count as one slowdown
 	if now.After(p.until) {
-		p.limit = max(p.limit/2, 1)
+		p.limit = max(min(p.limit, sent)/2, 1)
 	}
 	if until := now.Add(wait); until.After(p.until) {
 		p.until = until
 	}
-	return wait, attempt < maxAttempts
+	if !p.told {
+		p.told = true
+		message := "Scanii gets too many requests, so sc goes on more slowly."
+		if wait > 0 {
+			message = "Scanii gets too many requests, so sc waits " + terminal.Plural(uint64(math.Ceil(wait.Seconds())), "second") + " and then goes on more slowly."
+		}
+		p.say(message)
+	}
+	return attempt < maxAttempts
+}
+
+func (p *pace) wake() {
+	close(p.changed)
+	p.changed = make(chan struct{})
 }
 
 // retryAfter is how long the API asks to wait, or a guess that doubles.
@@ -101,4 +145,23 @@ func retryAfter(h http.Header, attempt int) time.Duration {
 	}
 	guess := min(time.Second<<(attempt-1), 30*time.Second)
 	return guess/2 + rand.N(guess/2) // #nosec G404 -- spreads retries, not a secret
+}
+
+// countOnce passes on the bytes of a file that is sent more than once as if it
+// was sent once: it returns what each attempt has to call.
+func countOnce(onBytes func(n uint64)) (attempt func() func(n uint64)) {
+	var counted uint64
+	return func() func(n uint64) {
+		if onBytes == nil {
+			return nil
+		}
+		var sent uint64
+		return func(n uint64) {
+			sent += n
+			if sent > counted {
+				onBytes(sent - counted)
+				counted = sent
+			}
+		}
+	}
 }
