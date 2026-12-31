@@ -188,8 +188,16 @@ func deselect(name string) (bool, error) {
 	if name == DefaultProfileName {
 		return false, nil
 	}
-	// most deletions are of another profile, and have nothing to wait for
-	if current, err := InUse(); err == nil && current != name {
+	// Most deletions are of another profile, and don't have to wait for who has its
+	// lock. With the lock of the selection: a pick that found the profile just before
+	// it was deleted may not be written yet.
+	unlock, err := lockSelected()
+	if err != nil {
+		return false, err
+	}
+	current, err := InUse()
+	unlock()
+	if err == nil && current != name {
 		return false, nil
 	}
 	// first the profile, so that nobody creates it again during this, and then the
@@ -199,7 +207,7 @@ func deselect(name string) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = profile.Close() }()
-	unlock, err := lockSelected()
+	unlock, err = lockSelected()
 	if err != nil {
 		return false, err
 	}

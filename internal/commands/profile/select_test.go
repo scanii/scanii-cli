@@ -42,7 +42,35 @@ func TestDeselectOfAnotherProfileDoesNotWait(t *testing.T) {
 	if was, err := deselect("other"); was || err != nil {
 		t.Errorf("deselected: %t, %v", was, err)
 	}
-	if took := time.Since(began); took > lockWait/2 {
+	if took := time.Since(began); took > time.Second {
 		t.Errorf("took %s", took)
+	}
+}
+
+// A pick that found the profile just before its deletion holds the lock of the
+// selection until it's written. The deletion has to wait for it, and undo it.
+func TestDeselectWaitsForAPickInProgress(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	unlock, err := lockSelected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := selectedPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	time.AfterFunc(200*time.Millisecond, func() {
+		written <- replaceFile(path, []byte("gone\n"))
+		unlock()
+	})
+	was, err := deselect("gone")
+	if writeErr := <-written; writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if !was || err != nil || !IsInUse(DefaultProfileName) {
+		t.Errorf("deselected: %t, %v", was, err)
 	}
 }

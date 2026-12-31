@@ -182,8 +182,8 @@ func deleteCommand() *cobra.Command {
 
 			wasInUse, err := deselect(name)
 			if err != nil {
-				return terminal.NewMessage(fmt.Sprintf("the %q profile was deleted, but it's still your default one: ", name), err).
-					Line(0, "To pick another one, run ", terminal.Command("sc profile select"), ".")
+				return terminal.NewMessage(fmt.Sprintf("the %q profile was deleted, but sc couldn't check if it was your default: ", name), err).
+					Line(0, "If it was, pick another one with ", terminal.Command("sc profile select"), ".")
 			}
 			if terminal.IsJSON() {
 				j := deletedJSON{Name: name, Deleted: true}
@@ -489,8 +489,12 @@ func Load(profileName string) (*Profile, error) {
 	}
 	var explained *terminal.Message
 	if err != nil && !errors.As(err, &explained) {
-		err = terminal.NewMessage("sc can't read the ", profileName, " profile: ", err, ".").
-			Line(0, "To start over, delete it: ", terminal.Command(deleteHint(profileName)))
+		message := terminal.NewMessage("sc can't read the ", profileName, " profile: ", err, ".")
+		// a file that can't be opened may have a good key in it
+		if notOpened := (*fs.PathError)(nil); !errors.As(err, &notOpened) {
+			message.Line(0, "To start over, delete it: ", terminal.Command(deleteHint(profileName)))
+		}
+		err = message
 	}
 	if err != nil {
 		return nil, err
