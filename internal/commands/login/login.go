@@ -20,6 +20,8 @@ import (
 )
 
 const (
+	// app is the name the site knows sc by.
+	app = "scanii-cli"
 	// browserTime is for signing in to the site and then answering the page, which
 	// can be answered for 10 minutes.
 	browserTime = 20 * time.Minute
@@ -87,7 +89,7 @@ func login(ctx context.Context, name string, opts options) error {
 	}
 	command := browser()
 	if command == nil {
-		return terminal.NewMessage("sc login needs a browser on this computer, and there isn't one.").
+		return terminal.NewMessage("sc login needs a browser on this device, and there isn't one.").
 			Line(0, "In a container or on a remote server, use an API key instead:").
 			Line(2, terminal.Command(profile.CreateWithKeyHint(name)))
 	}
@@ -113,7 +115,11 @@ func login(ctx context.Context, name string, opts options) error {
 		tidy(ctx, e)
 		return err
 	}
-	region := opts.region
+	region, remembered := opts.region, false
+	if region == "" {
+		region = e.LastRegionFor(in.Account.ID)
+		remembered = region != ""
+	}
 	if region == "" {
 		if region, err = profile.ChooseRegion(e.LastRegion()); err != nil {
 			tidy(ctx, e)
@@ -128,7 +134,7 @@ func login(ctx context.Context, name string, opts options) error {
 	}
 	ended := tidy(ctx, e)
 	settle(ctx, e.Profile, name)
-	if err := show(e.Profile, name, opts.useFile); err != nil || ended || terminal.IsJSON() {
+	if err := show(e.Profile, name, opts.useFile, remembered); err != nil || ended || terminal.IsJSON() {
 		return err
 	}
 	terminal.Print()
@@ -197,6 +203,7 @@ func throughBrowser(ctx context.Context, command []string, name, account string,
 
 	challenge := sha256.Sum256([]byte(verifier))
 	q := url.Values{
+		"app":                   {app},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"code_challenge_method": {"S256"},
 		"state":                 {state},
@@ -207,7 +214,7 @@ func throughBrowser(ctx context.Context, command []string, name, account string,
 	}
 	link := hosts.Portal + "/device/login?" + q.Encode()
 	terminal.Print("Opening your browser to sign in.")
-	terminal.Print("If it doesn't open, open this link on this computer:")
+	terminal.Print("If it doesn't open, open this link on this device:")
 	terminal.Print("  ", link)
 	terminal.Print()
 	open(command, link)
@@ -300,7 +307,7 @@ func settle(ctx context.Context, p *profile.Profile, name string) {
 	}
 }
 
-func show(p *profile.Profile, name string, askedForFile bool) error {
+func show(p *profile.Profile, name string, askedForFile, remembered bool) error {
 	in := p.SignIn
 	if terminal.IsJSON() {
 		_, who := p.Who()
@@ -315,11 +322,19 @@ func show(p *profile.Profile, name string, askedForFile bool) error {
 		who = terminal.Clean(in.Name) + " (" + who + ")"
 	}
 	terminal.Success("Signed in as " + who)
-	rows := []terminal.Row{{Name: "Account:", Value: terminal.Clean(in.AccountName)}, {Name: "Region:", Value: p.RegionAndPlace()}}
+	region := p.RegionAndPlace()
+	if remembered {
+		region += " (same as last time)"
+	}
+	rows := []terminal.Row{{Name: "Account:", Value: terminal.Clean(in.AccountName)}, {Name: "Region:", Value: region}}
 	if name != profile.DefaultProfileName {
 		rows = append(rows, terminal.Row{Name: "Profile:", Value: terminal.Clean(name)})
 	}
 	terminal.Fields(16, rows)
+	if remembered {
+		terminal.Print()
+		terminal.Print("To use another region: ", terminal.Strong(profile.CommandFor(name, "login --region "+profile.AnotherRegion(in.Region))))
+	}
 	if in.Token.InFile() {
 		path, err := profile.ConfigPath(name)
 		if err != nil {

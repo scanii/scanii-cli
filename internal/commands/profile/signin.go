@@ -182,7 +182,7 @@ func (e *Editor) Use(in *SignIn) error {
 	if err != nil {
 		return err
 	}
-	return e.change(func() {
+	err = e.change(func() {
 		e.dropSignIn()
 		e.Leftover = slices.DeleteFunc(e.Leftover, func(t StoredToken) bool {
 			return t.Entry == in.Token.Entry && t.Secret == in.Token.Secret
@@ -192,6 +192,10 @@ func (e *Editor) Use(in *SignIn) error {
 		e.Endpoint = hosts.Name(address)
 		e.CreatedAt = time.Now()
 	})
+	if err == nil {
+		e.remember(in)
+	}
+	return err
 }
 
 // SignOut takes the sign-in out of the profile, and notes it for Tidy.

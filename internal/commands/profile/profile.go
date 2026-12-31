@@ -189,6 +189,7 @@ func deleteCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			forget(name)
 
 			if terminal.IsJSON() {
 				return terminal.WriteJSON(deletedJSON{Name: name, Deleted: true})

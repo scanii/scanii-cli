@@ -161,6 +161,14 @@ func ChooseRegion(last string) (string, error) {
 // LastRegion is the region the profile uses, or empty.
 func (c *Profile) LastRegion() string { return c.regionName() }
 
+// AnotherRegion is one to name as an example of changing to it.
+func AnotherRegion(region string) string {
+	if regions := signInRegions(); regions[0].name == region {
+		return regions[1].name
+	}
+	return signInRegions()[0].name
+}
+
 // IsRegion reports whether a sign-in can use the region of that name.
 func IsRegion(name string) bool {
 	return slices.ContainsFunc(signInRegions(), func(r region) bool { return r.name == name })

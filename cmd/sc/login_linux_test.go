@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -33,6 +34,8 @@ type site struct {
 	refuse func(w http.ResponseWriter, r *http.Request) bool
 	calls  []string
 	link   url.Values
+	// account is the one people sign in to, acc_1 when empty
+	account string
 }
 
 type signInRunner struct {
@@ -89,7 +92,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(s.slow)
 		reply(200, map[string]any{"token": token, "session": fmt.Sprintf("cli_%d", s.made), "expires": time.Now().Add(720 * time.Hour),
 			"user":    map[string]string{"name": "Bob Smith", "email": "bob@example.com"},
-			"account": map[string]string{"id": "acc_1", "name": "Acme Inc"}})
+			"account": map[string]string{"id": cmp.Or(s.account, "acc_1"), "name": "Acme Inc"}})
 	case "/device/logout":
 		delete(s.alive, r.FormValue("token"))
 		w.WriteHeader(http.StatusNoContent)
@@ -207,6 +210,9 @@ func (c *signInRunner) login(t *testing.T, args ...string) result {
 	done := c.start(t, append([]string{"login", "--region", "us1"}, args...)...)
 	link := c.opened(t)
 	status, page := back(t, link, http.MethodGet, url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
+	if link.Get("app") != "scanii-cli" {
+		t.Errorf("app = %q", link.Get("app"))
+	}
 	if status != http.StatusSeeOther || page != c.site.URL+"/device/login/done" {
 		t.Errorf("the browser got %d %s", status, page)
 	}
@@ -252,7 +258,7 @@ func TestLoginAndLogout(t *testing.T) {
 	c := newSignIns(t)
 	r := c.login(t)
 	r.mustSucceed(t)
-	contains(t, r.stdout, "Opening your browser to sign in.\nIf it doesn't open, open this link on this computer:\n  "+c.site.URL+"/device/login?",
+	contains(t, r.stdout, "Opening your browser to sign in.\nIf it doesn't open, open this link on this device:\n  "+c.site.URL+"/device/login?",
 		"Signed in as Bob Smith (bob@example.com)\n  Account:        Acme Inc\n  Region:         us1, Virginia, United States\n")
 	if got := c.kept(t); len(got) != 1 || got[0] != "scut_token1" {
 		t.Errorf("the store has %q", got)
@@ -388,7 +394,7 @@ func TestLoginWithoutABrowserOrATerminal(t *testing.T) {
 	c.env = append(c.env, "BROWSER=", "SSH_CONNECTION=1 2 3 4")
 	r = c.sc(t, "login", "--region", "us1")
 	r.mustFail(t)
-	contains(t, r.stderr, "sc login needs a browser on this computer, and there isn't one.", "sc profile create --endpoint")
+	contains(t, r.stderr, "sc login needs a browser on this device, and there isn't one.", "sc profile create --endpoint")
 }
 
 func TestLoginKeepsTheKeyWithoutAnAnswer(t *testing.T) {
@@ -451,7 +457,7 @@ func TestLoginAgainEndsTheOldSignIn(t *testing.T) {
 		link := c.opened(t)
 		back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
 	}()
-	out, code := c.screen(t, c.env, [][2]string{{"[Y/n] ", "\r"}, {"Enter to pick", "\r"}}, "login")
+	out, code := c.screen(t, c.env, [][2]string{{"[Y/n] ", "\r"}}, "login")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, out)
 	}
@@ -459,6 +465,46 @@ func TestLoginAgainEndsTheOldSignIn(t *testing.T) {
 	if got := c.kept(t); c.site.tokens() != 1 || len(got) != 1 || got[0] != "scut_token2" {
 		t.Errorf("%d tokens alive, the store has %q", c.site.tokens(), got)
 	}
+}
+
+// The region of the last sign-in is used again, also after signing out, but only
+// for the same account.
+func TestLoginRemembersTheRegion(t *testing.T) {
+	c := newSignIns(t)
+	again := func(keys ...[2]string) string {
+		t.Helper()
+		answered := make(chan struct{})
+		go func() {
+			defer close(answered)
+			link := c.opened(t)
+			back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
+		}()
+		out, code := c.screen(t, c.env, keys, "login")
+		<-answered
+		if code != 0 {
+			t.Fatalf("exit code %d: %s", code, out)
+		}
+		c.sc(t, "logout").mustSucceed(t)
+		return out
+	}
+	pick := [2]string{"Enter to pick", "\x1b[B\r"}
+
+	named := c.login(t)
+	named.mustSucceed(t)
+	lacks(t, named.stdout, "same as last time")
+	c.sc(t, "logout").mustSucceed(t)
+
+	out := again()
+	contains(t, out, "us1, Virginia, United States (same as last time)", "To use another region: ", "sc login --region eu1")
+	lacks(t, out, "Which region")
+
+	c.site.set(func() { c.site.account = "acc_2" })
+	lacks(t, again(pick), "same as last time")
+	contains(t, again(), "same as last time")
+
+	c.login(t).mustSucceed(t)
+	c.sc(t, "profile", "delete", "default").mustSucceed(t)
+	lacks(t, again(pick), "same as last time")
 }
 
 func TestLoginStoppedHalfway(t *testing.T) {
