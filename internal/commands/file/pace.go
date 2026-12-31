@@ -105,7 +105,7 @@ func (p *pace) refused(limited *client.Response, attempt int) (again bool) {
 	wait := retryAfter(limited.Header, attempt)
 	if !p.gaveUp && now.Add(wait).Sub(p.stuckSince) > maxStuck {
 		p.gaveUp, p.until = true, now
-		p.say("Scanii still gets too many requests, so sc stops trying again.")
+		p.say("Still too many requests after several minutes, so sc stopped trying again. Run the command again later for the files that failed.")
 	}
 	if p.gaveUp {
 		return false
@@ -120,9 +120,9 @@ func (p *pace) refused(limited *client.Response, attempt int) (again bool) {
 	}
 	if !p.told {
 		p.told = true
-		message := "Scanii gets too many requests, so sc goes on more slowly."
+		message := "Too many requests. sc is going on more slowly."
 		if wait > 0 {
-			message = "Scanii gets too many requests, so sc waits " + terminal.Plural(uint64(math.Ceil(wait.Seconds())), "second") + " and then goes on more slowly."
+			message = "Too many requests. sc is waiting " + terminal.Plural(uint64(math.Ceil(wait.Seconds())), "second") + ", then going on more slowly."
 		}
 		p.say(message)
 	}

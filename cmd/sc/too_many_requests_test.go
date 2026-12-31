@@ -45,7 +45,7 @@ func TestTooManyRequests(t *testing.T) {
 			if (r.code == 0) != (tc.done > 0) {
 				t.Errorf("exit code %d: %s", r.code, r.stderr)
 			}
-			contains(t, r.stderr, "Scanii gets too many requests, so sc goes on more slowly.")
+			contains(t, r.stderr, "Too many requests. sc is going on more slowly.")
 			scan, _ := r.scan(t)
 			ok := 0
 			for _, f := range scan.Files {
