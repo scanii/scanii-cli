@@ -129,6 +129,9 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				}
 				opts.onBytes = onBytes()
 				sent, limited := s.send(ctx, item, r, opts)
+				if errors.Is(sent.err, errOutOfCredits) {
+					outOfCredits.Store(true) // before another file gets its turn
+				}
 				if limited == nil {
 					pace.end(sent.err == nil)
 				} else if pace.refused(limited, attempt) {
@@ -137,9 +140,6 @@ func (s *service) process(ctx context.Context, stream chan workItem, opts proces
 				}
 				r = sent
 				break
-			}
-			if errors.Is(r.err, errOutOfCredits) {
-				outOfCredits.Store(true)
 			}
 			consumer(r)
 			return nil
