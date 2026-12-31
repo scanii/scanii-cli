@@ -77,7 +77,7 @@ func post(ctx context.Context, path string, form url.Values) (int, []byte, error
 // Redeem trades a code for a sign-in. It is never repeated: a code that arrives
 // twice ends the session it made.
 func Redeem(ctx context.Context, code, verifier, port string) (*SignIn, error) {
-	status, body, err := post(ctx, "/cli/token", url.Values{"code": {code}, "code_verifier": {verifier}, "port": {port}})
+	status, body, err := post(ctx, "/device/token", url.Values{"code": {code}, "code_verifier": {verifier}, "port": {port}})
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func Redeem(ctx context.Context, code, verifier, port string) (*SignIn, error) {
 
 // SignOut ends the session of a token, or does nothing when it has ended.
 func SignOut(ctx context.Context, token Secret) error {
-	status, _, err := post(ctx, "/cli/logout", url.Values{"token": {string(token)}})
+	status, _, err := post(ctx, "/device/logout", url.Values{"token": {string(token)}})
 	if err != nil {
 		return err
 	}

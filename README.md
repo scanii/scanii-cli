@@ -136,7 +136,7 @@ sc login
 ```
 Opening your browser to sign in.
 If it doesn't open, open this link on this computer:
-  https://www.scanii.com/cli/login?...
+  https://www.scanii.com/device/login?...
 
 ✔ Signed in as Bob Smith (bob@example.com)
   Account:        Acme Inc

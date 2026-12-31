@@ -71,12 +71,12 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = r.ParseForm()
-	if strings.HasPrefix(r.URL.Path, "/cli/") && namesThisComputer(r.Form) {
+	if strings.HasPrefix(r.URL.Path, "/device/") && namesThisComputer(r.Form) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	switch r.URL.Path {
-	case "/cli/token":
+	case "/device/token":
 		challenge := sha256.Sum256([]byte(r.FormValue("code_verifier")))
 		if r.FormValue("code") != "thecode" || r.FormValue("port") != s.link.Get("port") ||
 			base64.RawURLEncoding.EncodeToString(challenge[:]) != s.link.Get("code_challenge") {
@@ -90,7 +90,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, map[string]any{"token": token, "session": fmt.Sprintf("cli_%d", s.made), "expires": time.Now().Add(720 * time.Hour),
 			"user":    map[string]string{"name": "Bob Smith", "email": "bob@example.com"},
 			"account": map[string]string{"id": "acc_1", "name": "Acme Inc"}})
-	case "/cli/logout":
+	case "/device/logout":
 		delete(s.alive, r.FormValue("token"))
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -207,7 +207,7 @@ func (c *signInRunner) login(t *testing.T, args ...string) result {
 	done := c.start(t, append([]string{"login", "--region", "us1"}, args...)...)
 	link := c.opened(t)
 	status, page := back(t, link, http.MethodGet, url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
-	if status != http.StatusSeeOther || page != c.site.URL+"/cli/login/done" {
+	if status != http.StatusSeeOther || page != c.site.URL+"/device/login/done" {
 		t.Errorf("the browser got %d %s", status, page)
 	}
 	return done()
@@ -252,7 +252,7 @@ func TestLoginAndLogout(t *testing.T) {
 	c := newSignIns(t)
 	r := c.login(t)
 	r.mustSucceed(t)
-	contains(t, r.stdout, "Opening your browser to sign in.\nIf it doesn't open, open this link on this computer:\n  "+c.site.URL+"/cli/login?",
+	contains(t, r.stdout, "Opening your browser to sign in.\nIf it doesn't open, open this link on this computer:\n  "+c.site.URL+"/device/login?",
 		"Signed in as Bob Smith (bob@example.com)\n  Account:        Acme Inc\n  Region:         us1, Virginia, United States\n")
 	if got := c.kept(t); len(got) != 1 || got[0] != "scut_token1" {
 		t.Errorf("the store has %q", got)
@@ -333,7 +333,7 @@ func TestLoginRefusedInTheBrowser(t *testing.T) {
 			c := newSignIns(t)
 			done := c.start(t, "login", "--region", "us1")
 			link := c.opened(t)
-			if _, got := back(t, link, "GET", url.Values{"state": {link.Get("state")}, "error": {reason}}, ""); got != c.site.URL+"/cli/login/"+page {
+			if _, got := back(t, link, "GET", url.Values{"state": {link.Get("state")}, "error": {reason}}, ""); got != c.site.URL+"/device/login/"+page {
 				t.Errorf("the browser went to %s", got)
 			}
 			r := done()
@@ -355,7 +355,7 @@ func TestLoginNeedsTwoFactor(t *testing.T) {
 		done := c.start(t, "login", "--region", "us1")
 		link := c.opened(t)
 		q := url.Values{"state": {link.Get("state")}, "error": {"two_factor_required"}, "account_name": {account}}
-		if _, got := back(t, link, "GET", q, ""); got != c.site.URL+"/cli/login/two-factor" {
+		if _, got := back(t, link, "GET", q, ""); got != c.site.URL+"/device/login/two-factor" {
 			t.Errorf("the browser went to %s", got)
 		}
 		r := done()
@@ -371,7 +371,7 @@ func TestLoginCodeRefused(t *testing.T) {
 	c := newSignIns(t)
 	done := c.start(t, "login", "--region", "us1")
 	link := c.opened(t)
-	if _, got := back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"stale"}}, ""); !strings.HasSuffix(got, "/cli/login/expired") {
+	if _, got := back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"stale"}}, ""); !strings.HasSuffix(got, "/device/login/expired") {
 		t.Errorf("the browser went to %s", got)
 	}
 	done().mustFail(t)

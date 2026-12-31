@@ -205,7 +205,7 @@ func throughBrowser(ctx context.Context, command []string, name, account string,
 	if account != "" {
 		q.Set("account", account)
 	}
-	link := hosts.Portal + "/cli/login?" + q.Encode()
+	link := hosts.Portal + "/device/login?" + q.Encode()
 	terminal.Print("Opening your browser to sign in.")
 	terminal.Print("If it doesn't open, open this link on this computer:")
 	terminal.Print("  ", link)

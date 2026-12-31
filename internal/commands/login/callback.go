@@ -67,7 +67,7 @@ func (c *callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer") // the address has the code in it
-	h.Set("Location", hosts.Portal+"/cli/login/"+page)
+	h.Set("Location", hosts.Portal+"/device/login/"+page)
 	w.WriteHeader(http.StatusSeeOther)
 }
 
