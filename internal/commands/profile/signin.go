@@ -153,6 +153,8 @@ func (c *Profile) noteAnswer() func(*client.Response) {
 			return
 		}
 		defer e.Close()
+		// only a busy profile is worth another try
+		ended = now
 		if e.SignIn == nil || e.SignIn.Session != session {
 			return
 		}
@@ -164,9 +166,7 @@ func (c *Profile) noteAnswer() func(*client.Response) {
 		})
 		if err != nil {
 			slog.Debug("the end of the sign-in wasn't noted", "error", err)
-			return
 		}
-		ended = now
 	}
 }
 
