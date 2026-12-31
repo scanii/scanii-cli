@@ -26,6 +26,8 @@ func steady(out, endpoint string) string {
 	out = regexp.MustCompile(` in [\d.]+ (μs|ms|s)\b`).ReplaceAllString(out, " in TIME")
 	out = regexp.MustCompile(`[A-Z][a-z]{2} \d{1,2}, \d{4}`).ReplaceAllString(out, "DATE")
 	out = regexp.MustCompile(`DATE, [\d:]+ [AP]M \S+`).ReplaceAllString(out, "DATE, HOUR")
+	// a column of dates is narrower in the first days of a month
+	out = regexp.MustCompile(`(Last used|DATE) +(Detects|Malware)`).ReplaceAllString(out, "$1  $2")
 	return strings.ReplaceAll(out, `\`, "/")
 }
 
@@ -184,7 +186,7 @@ ACME Inc.
   Created    DATE
 
 API keys
-  Key  Active  Last used     Detects
+  Key  Active  Last used  Detects
   key  Yes     DATE  Malware, unsafe language, unsafe images
 
 Users
