@@ -72,7 +72,7 @@ sc profile create
 ```
 
 It asks for the key, with a dot in place of each character of the secret, and for the region from a list
-(arrow keys to move, Enter to pick), and checks that they work before saving them:
+(arrow keys to move, Enter to pick, Esc to cancel), and checks that they work before saving them:
 
 ```
 sc: Let's set up your API key
@@ -133,14 +133,14 @@ Which profile should be your default?
    proxy    scanii.example.com  API key sck_Exam…x9Tz
  > staging  localhost:4000      API key key
 
-Use up/down arrows to select, Enter to pick
+Use up/down arrows to select, Enter to pick, Esc to cancel
 ```
 
 ```
 ✔ staging is now your default profile
 ```
 
-From then on, every command uses `staging`, in every terminal, until you pick another one. Ctrl+C leaves everything as it was. In a script, add the name: `sc profile select staging`.
+From then on, every command uses `staging`, in every terminal, until you pick another one. Esc or Ctrl+C leaves everything as it was. In a script, add the name: `sc profile select staging`.
 
 - `-p NAME` still uses another profile for one command: `sc -p default ping`.
 - Until you pick one, the profile named `default` is used. `sc profile create` without a name saves that one, even when you picked another.

@@ -9,6 +9,9 @@ import (
 	"unicode/utf8"
 )
 
+// nothingMore says that no key follows an Esc at the end of the input.
+func nothingMore() bool { return false }
+
 var colors = []Choice{{"red", "red, a color"}, {"green", "green, a color"}, {"blue", "blue, a color"}}
 
 func TestChoose(t *testing.T) {
@@ -21,7 +24,6 @@ func TestChoose(t *testing.T) {
 		{"enter needs an intentional selection", "\r" + down + "\r", 1},
 		{"move away and back to pick the first", down + up + "\r", 0},
 		{"the rest of a pasted line", "\n" + "\x1b[B\r", 1},
-		{"esc before enter", "\x1b" + down + "\r", 1},
 		{"down", down + "\r", 1},
 		{"down and up", down + down + up + "\r", 1},
 		{"up from the first", up + "\r", 2},
@@ -29,11 +31,11 @@ func TestChoose(t *testing.T) {
 		{"application mode", "\x1bOB\r", 1},
 		{"with a modifier", "\x1b[1;2B\r", 1},
 		{"other keys do nothing", "3x\x1b[C\x1b[3~\x1b[H" + down + "\r", 1},
-		{"esc before an arrow", "\x1b" + down + "\r", 1},
+		{"a key that never ended", "\x1b[1" + down + "\r", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out strings.Builder
-			got, err := choose(strings.NewReader(tc.keys), &out, 80, 24, "Which?", colors, nil)
+			got, err := choose(strings.NewReader(tc.keys), nothingMore, &out, 80, 24, "Which?", colors, nil)
 			if err != nil || got != tc.want {
 				t.Fatalf("got %d, %v, want %d", got, err, tc.want)
 			}
@@ -47,9 +49,10 @@ func TestChoose(t *testing.T) {
 
 func TestChooseCanceled(t *testing.T) {
 	captureOut(func() {})
-	for keys, want := range map[string]error{"\x03": errCanceled, "\x04": errCanceled, "\x1b\x03": errCanceled, "\x1b[B\x03": errCanceled, "": io.EOF} {
+	for keys, want := range map[string]error{"\x03": errCanceled, "\x04": errCanceled, "\x1b": errCanceled, "\x1b[B\x1b": errCanceled, "\x1b[\x1b": errCanceled,
+		"\x1b\x1b": errCanceled, "\x1b[B\x1b\r": errCanceled, "\x1b\x1b[B\r": errCanceled, "\x1b\x03": errCanceled, "\x1b[B\x03": errCanceled, "": io.EOF} {
 		var out strings.Builder
-		if _, err := choose(strings.NewReader(keys), &out, 80, 24, "Which?", colors, nil); !errors.Is(err, want) {
+		if _, err := choose(strings.NewReader(keys), nothingMore, &out, 80, 24, "Which?", colors, nil); !errors.Is(err, want) {
 			t.Errorf("keys %q: got %v, want %v", keys, err, want)
 		}
 		if !strings.HasSuffix(out.String(), "\x1b[JWhich?\r\n") {
@@ -62,7 +65,7 @@ func TestChooseDrawsOverItself(t *testing.T) {
 	captureOut(func() {})
 	for _, width := range []int{12, 80} {
 		var out strings.Builder
-		if _, err := choose(strings.NewReader("\x1b[B\r"), &out, width, 24, "Which color?", colors, nil); err != nil {
+		if _, err := choose(strings.NewReader("\x1b[B\r"), nothingMore, &out, width, 24, "Which color?", colors, nil); err != nil {
 			t.Fatal(err)
 		}
 		first, _, _ := strings.Cut(out.String(), "\r\x1b[")
@@ -105,7 +108,7 @@ func TestChooseFromALongList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out strings.Builder
-			got, err := choose(strings.NewReader(tc.keys+"\r"), &out, 80, 8, "Which?", many, &tc.last)
+			got, err := choose(strings.NewReader(tc.keys+"\r"), nothingMore, &out, 80, 8, "Which?", many, &tc.last)
 			if err != nil || got != tc.want {
 				t.Fatalf("got %d, %v, want %d", got, err, tc.want)
 			}
@@ -125,10 +128,31 @@ func TestChooseFromALongList(t *testing.T) {
 func TestChooseCutsWideCharacters(t *testing.T) {
 	captureOut(func() {})
 	var out strings.Builder
-	if _, err := choose(strings.NewReader("\x1b[B\r"), &out, 20, 24, "?", []Choice{{strings.Repeat("日", 20), "a"}, {"b", "b"}}, nil); err != nil {
+	if _, err := choose(strings.NewReader("\x1b[B\r"), nothingMore, &out, 20, 24, "?", []Choice{{strings.Repeat("日", 20), "a"}, {"b", "b"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if row := strings.Split(out.String(), "\r\n")[1]; strings.Count(row, "日") != 8 {
 		t.Errorf("%q would wrap", row)
+	}
+}
+
+// An arrow key can arrive in pieces, and none of them may count as Esc.
+func TestChooseWithAnArrowInPieces(t *testing.T) {
+	captureOut(func() {})
+	for _, arrow := range []string{"\x1b[B", "\x1bOB", "\x1b[1;2B"} {
+		in, keyboard := io.Pipe()
+		asked := 0
+		more := func() bool { asked++; return true }
+		go func() {
+			// each write is a read of its own
+			for _, b := range []byte(arrow + "\r") {
+				_, _ = keyboard.Write([]byte{b})
+			}
+			_ = keyboard.Close()
+		}()
+		var out strings.Builder
+		if got, err := choose(in, more, &out, 80, 24, "Which?", colors, nil); err != nil || got != 1 || asked != 1 {
+			t.Errorf("%q: got %d, %v after asking %d times, want 1", arrow, got, err, asked)
+		}
 	}
 }

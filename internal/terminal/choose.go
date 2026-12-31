@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -18,7 +19,11 @@ type Choice struct {
 	Row, Answer string
 }
 
-const chooseHint = "Use up/down arrows to select, Enter to pick"
+const chooseHint = "Use up/down arrows to select, Enter to pick, Esc to cancel"
+
+// escWait is how long the rest of an arrow key can take to arrive after its Esc, as
+// over a slow connection. Esc on its own takes that long to work.
+const escWait = 100 * time.Millisecond
 
 var errCanceled = errors.New("canceled")
 
@@ -57,10 +62,12 @@ func chooseFrom(question string, choices []Choice, last *int) (int, error) {
 	}
 	defer restore()
 	width, height := terminalSize()
-	return choose(in, stdout, width, height, question, choices, last)
+	more := func() bool { return inputWithin(in, escWait) }
+	return choose(in, more, stdout, width, height, question, choices, last)
 }
 
-func choose(in io.Reader, out io.Writer, width, height int, question string, choices []Choice, last *int) (int, error) {
+// choose asks more whether anything follows an Esc that came on its own.
+func choose(in io.Reader, more func() bool, out io.Writer, width, height int, question string, choices []Choice, last *int) (int, error) {
 	// a line that wraps would throw off the count of lines to draw over
 	fit := func(s string) string {
 		cells := 0
@@ -105,7 +112,7 @@ func choose(in io.Reader, out io.Writer, width, height int, question string, cho
 	draw(current)
 	keys := bufio.NewReader(in)
 	for {
-		k, err := readKey(keys)
+		k, err := readKey(keys, more)
 		if err != nil || k == keyCancel {
 			erase()
 			_, _ = io.WriteString(out, question+"\r\n")
@@ -167,7 +174,9 @@ const (
 
 // readKey reads one key press. The arrows arrive as ESC [ A, or as ESC O A from a
 // terminal in application mode, with any modifiers as numbers before the letter.
-func readKey(r *bufio.Reader) (key, error) {
+// Any other Esc is the key itself, even with the next key right behind it: an Enter
+// after it must not pick anything.
+func readKey(r *bufio.Reader, more func() bool) (key, error) {
 	b, err := r.ReadByte()
 	if err != nil {
 		return keyOther, err
@@ -182,17 +191,14 @@ func readKey(r *bufio.Reader) (key, error) {
 		return keyOther, nil
 	}
 
-	// Esc on its own does nothing, and must not swallow the key after it
-	for b == 0x1b {
-		if b, err = r.ReadByte(); err != nil {
-			return keyOther, err
-		}
+	if r.Buffered() == 0 && !more() {
+		return keyCancel, nil
 	}
-	switch b {
-	case '[', 'O':
-	default:
-		_ = r.UnreadByte() // it was just read
-		return readKey(r)
+	if b, err = r.ReadByte(); err != nil {
+		return keyOther, err
+	}
+	if b != '[' && b != 'O' {
+		return keyCancel, nil
 	}
 	for {
 		if b, err = r.ReadByte(); err != nil {
@@ -205,6 +211,9 @@ func readKey(r *bufio.Reader) (key, error) {
 			return keyDown, nil
 		case b == 0x03 || b == 0x04:
 			return keyCancel, nil
+		case b == 0x1b: // the key before it never ended
+			_ = r.UnreadByte() // it was just read
+			return readKey(r, more)
 		case b < '0' || b > '?': // the end of some other key
 			return keyOther, nil
 		}

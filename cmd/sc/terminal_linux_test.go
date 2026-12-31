@@ -243,16 +243,17 @@ func TestSetupOnATerminal(t *testing.T) {
 
 func TestSetupCanceledInTheList(t *testing.T) {
 	c := newCLI(t)
-	out, code := c.screen(t, nil, [][2]string{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "\x03"}}, "profile", "create")
-	if code != 1 {
-		t.Errorf("exit code %d, want 1", code)
+	for _, key := range []string{"\x03", "\x1b"} {
+		out, code := c.screen(t, nil, [][2]string{{"> ", "mykey:topsecret\r"}, {"Enter to pick", key}}, "profile", "create")
+		if code != 1 {
+			t.Errorf("%q: exit code %d, want 1", key, code)
+		}
+		contains(t, out, "setup didn't finish, so nothing was saved")
+		c.run(t, "profile", "list", "default").mustFail(t)
 	}
-	contains(t, out, "setup didn't finish, so nothing was saved")
-	r := c.run(t, "profile", "list", "default")
-	r.mustFail(t)
 
 	// a terminal that can't move its cursor can't show the list
-	out, code = c.screen(t, []string{"TERM=dumb"}, nil, "profile", "create")
+	out, code := c.screen(t, []string{"TERM=dumb"}, nil, "profile", "create")
 	if code != 1 {
 		t.Errorf("exit code %d, want 1", code)
 	}
@@ -283,6 +284,7 @@ func TestSetupRestoresTheTerminal(t *testing.T) {
 		{{"> ", "my\x03"}},
 		{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "\x03"}},
 		{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "\x04"}},
+		{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "\x1b"}},
 		{{"> ", "SIGTERM"}},
 		{{"> ", "SIGHUP"}},
 		{{"> ", "mykey:topsecret\r"}, {"Enter to pick", "SIGTERM"}},

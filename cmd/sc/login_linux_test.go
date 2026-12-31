@@ -452,12 +452,19 @@ func TestLoginReplacesTheKeyOnATerminal(t *testing.T) {
 
 // Leaving at the region question ends the session that was made for it.
 func TestLoginCanceledInTheList(t *testing.T) {
+	for name, key := range map[string]string{"ctrl+c": "\x03", "esc": "\x1b"} {
+		t.Run(name, func(t *testing.T) { cancelInTheList(t, key) })
+	}
+}
+
+func cancelInTheList(t *testing.T, key string) {
+	t.Helper()
 	c := newSignIns(t)
 	go func() {
 		link := c.opened(t)
 		back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
 	}()
-	out, code := c.screen(t, c.env, [][2]string{{"Enter to pick", "\x03"}}, "login")
+	out, code := c.screen(t, c.env, [][2]string{{"Enter to pick", key}}, "login")
 	if code != 1 || !strings.Contains(out, "nothing was saved") {
 		t.Errorf("exit code %d: %s", code, out)
 	}

@@ -33,11 +33,18 @@ func TestSelectOnATerminal(t *testing.T) {
 	}
 	used.uses(t, c, "staging", "ping").mustSucceed(t)
 
-	s := c.session(t, nil, [][2]string{{hint, down}, {hint, "\x03"}}, "profile", "select")
-	if s.code != 1 || s.before != s.after {
-		t.Errorf("exit code %d, terminal %+v, was %+v", s.code, s.after, s.before)
+	var left []string
+	for _, key := range []string{"\x03", "\x1b"} {
+		s := c.session(t, nil, [][2]string{{hint, down}, {hint, key}}, "profile", "select")
+		if s.code != 1 || s.before != s.after {
+			t.Errorf("%q: exit code %d, terminal %+v, was %+v", key, s.code, s.after, s.before)
+		}
+		contains(t, s.out, "nothing was picked. Your default profile is still staging.")
+		left = append(left, s.out[strings.LastIndex(s.out, "\x1b[J"):])
 	}
-	contains(t, s.out, "nothing was picked. Your default profile is still staging.")
+	if left[0] != left[1] {
+		t.Errorf("Ctrl+C leaves %q on the screen, and Esc %q", left[0], left[1])
+	}
 	used.uses(t, c, "staging", "ping").mustSucceed(t)
 
 	// with the picked one gone there's nothing to start on, so Enter alone picks nothing
