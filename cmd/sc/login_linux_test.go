@@ -139,7 +139,10 @@ func (c *signInRunner) start(t *testing.T, args ...string) func() result {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	// sc waits 20 minutes for a browser that never comes back
+	stop := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
 	return func() result {
+		defer stop.Stop()
 		_ = cmd.Wait()
 		return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 	}

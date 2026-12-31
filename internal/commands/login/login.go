@@ -190,7 +190,9 @@ func throughBrowser(ctx context.Context, command []string, name, account string,
 	state, verifier := rand.Text(), rand.Text()+rand.Text()
 	back, err := listen(state)
 	if err != nil {
-		return nil, fmt.Errorf("sc couldn't listen for the browser on this computer: %w", err)
+		return nil, terminal.NewMessage("sc couldn't listen for the browser on this computer (", err, ").").
+			Line(0, "Use an API key instead:").
+			Line(2, terminal.Command(profile.CreateWithKeyHint(name)))
 	}
 	defer back.close()
 
