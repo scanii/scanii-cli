@@ -70,10 +70,15 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusBadGateway, nil)
 		return
 	}
+	_ = r.ParseForm()
+	if strings.HasPrefix(r.URL.Path, "/cli/") && namesThisComputer(r.Form) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	switch r.URL.Path {
 	case "/cli/token":
 		challenge := sha256.Sum256([]byte(r.FormValue("code_verifier")))
-		if r.FormValue("code") != "thecode" || r.FormValue("redirect_uri") != s.link.Get("redirect_uri") ||
+		if r.FormValue("code") != "thecode" || r.FormValue("port") != s.link.Get("port") ||
 			base64.RawURLEncoding.EncodeToString(challenge[:]) != s.link.Get("code_challenge") {
 			reply(400, map[string]string{"error": "invalid_grant"})
 			return
@@ -140,6 +145,18 @@ func (c *signInRunner) start(t *testing.T, args ...string) func() result {
 	}
 }
 
+// namesThisComputer is what the portal's firewall answers 403 to.
+func namesThisComputer(q url.Values) bool {
+	for _, values := range q {
+		for _, v := range values {
+			if strings.Contains(v, "127.0.0.1") || strings.Contains(v, "localhost") || strings.Contains(v, "::1") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // opened waits for the link that sc opens in the browser.
 func (c *signInRunner) opened(t *testing.T) url.Values {
 	t.Helper()
@@ -150,6 +167,9 @@ func (c *signInRunner) opened(t *testing.T) url.Values {
 			u, err := url.Parse(string(b))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if namesThisComputer(u.Query()) {
+				t.Errorf("the portal's firewall refuses %s", b)
 			}
 			c.site.set(func() { c.site.link = u.Query() })
 			return u.Query()
@@ -163,7 +183,7 @@ func (c *signInRunner) opened(t *testing.T) url.Values {
 // back is the browser returning to sc. It answers with the page it ends up on.
 func back(t *testing.T, link url.Values, method string, q url.Values, host string) (int, string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, link.Get("redirect_uri")+"?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(t.Context(), method, "http://127.0.0.1:"+link.Get("port")+"/callback?"+q.Encode(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

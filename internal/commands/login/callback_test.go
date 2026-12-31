@@ -15,7 +15,7 @@ func TestCallbackTakesOneAnswer(t *testing.T) {
 	c.page <- "done"
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for i, want := range []int{http.StatusSeeOther, http.StatusNotFound} {
-		resp, err := client.Get(c.address() + "?state=thestate&code=thecode")
+		resp, err := client.Get("http://127.0.0.1:" + c.port() + "/callback?state=thestate&code=thecode")
 		if err != nil {
 			t.Fatal(err)
 		}

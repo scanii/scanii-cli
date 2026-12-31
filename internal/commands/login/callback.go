@@ -31,10 +31,7 @@ type callback struct {
 func listen(state string) (*callback, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		var v6 error
-		if l, v6 = net.Listen("tcp", "[::1]:0"); v6 != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	c := &callback{host: l.Addr().String(), state: state, answers: make(chan returned, 1), page: make(chan string, 1)}
 	c.server = &http.Server{Handler: c, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10}
@@ -42,7 +39,12 @@ func listen(state string) (*callback, error) {
 	return c, nil
 }
 
-func (c *callback) address() string { return "http://" + c.host + callbackPath }
+// port is all the portal is told: it builds the address itself, and its firewall
+// refuses a request that holds one of this computer.
+func (c *callback) port() string {
+	_, port, _ := net.SplitHostPort(c.host)
+	return port
+}
 
 // ServeHTTP takes nothing without the right state, not even an error: any page in
 // the browser can send a request here.

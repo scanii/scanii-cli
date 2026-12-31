@@ -199,7 +199,7 @@ func throughBrowser(ctx context.Context, command []string, name, account string,
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
 		"code_challenge_method": {"S256"},
 		"state":                 {state},
-		"redirect_uri":          {back.address()},
+		"port":                  {back.port()},
 	}
 	if account != "" {
 		q.Set("account", account)
@@ -217,7 +217,7 @@ func throughBrowser(ctx context.Context, command []string, name, account string,
 	case answer := <-back.answers:
 		// between the two, a token is alive that nothing else knows of
 		release := cli.Hold()
-		in, page, err := redeem(ctx, answer, verifier, back.address(), name)
+		in, page, err := redeem(ctx, answer, verifier, back.port(), name)
 		spinner.Stop()
 		if err == nil {
 			if err = keep(in); err != nil {
@@ -237,7 +237,7 @@ func throughBrowser(ctx context.Context, command []string, name, account string,
 
 // redeem turns the browser's answer into a sign-in, and names the page that tells
 // the person how it went.
-func redeem(ctx context.Context, answer returned, verifier, returnTo, name string) (*portal.SignIn, string, error) {
+func redeem(ctx context.Context, answer returned, verifier, port, name string) (*portal.SignIn, string, error) {
 	seeBrowser := terminal.NewMessage("sign-in didn't finish. See your browser.")
 	switch answer.reason {
 	case "":
@@ -248,7 +248,7 @@ func redeem(ctx context.Context, answer returned, verifier, returnTo, name strin
 	default:
 		return nil, "canceled", seeBrowser
 	}
-	in, err := portal.Redeem(ctx, answer.code, verifier, returnTo)
+	in, err := portal.Redeem(ctx, answer.code, verifier, port)
 	var refused *portal.RefusedError
 	switch {
 	case err == nil:

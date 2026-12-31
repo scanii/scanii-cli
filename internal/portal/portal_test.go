@@ -27,7 +27,7 @@ func TestNoRedirects(t *testing.T) {
 	if err := SignOut(t.Context(), "scut_token"); err == nil {
 		t.Error("a redirect signs out")
 	}
-	if _, err := Redeem(t.Context(), "code", "verifier", "http://127.0.0.1/callback"); err == nil {
+	if _, err := Redeem(t.Context(), "code", "verifier", "51234"); err == nil {
 		t.Error("a redirect signs in")
 	}
 }
