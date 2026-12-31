@@ -13,7 +13,8 @@ import (
 
 // Choice is a row of a list to pick from.
 type Choice struct {
-	// Row is what the list shows, and Answer what stays once it is picked.
+	// Row is what the list shows, and Answer what stays once it is picked. Without
+	// an Answer, neither it nor the question stays.
 	Row, Answer string
 }
 
@@ -119,7 +120,9 @@ func choose(in io.Reader, out io.Writer, width, height int, question string, cho
 				continue
 			}
 			erase()
-			_, _ = io.WriteString(out, question+" "+Strong(choices[current].Answer)+"\r\n")
+			if answer := choices[current].Answer; answer != "" {
+				_, _ = io.WriteString(out, question+" "+Strong(answer)+"\r\n")
+			}
 			return current, nil
 		case keyUp:
 			current = (current + len(choices) - 1) % len(choices)

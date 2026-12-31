@@ -359,6 +359,7 @@ func show(p *profile.Profile, name string, askedForFile, remembered bool) error 
 	}
 	if !profile.IsInUse(name) {
 		terminal.Print()
+		terminal.Print("To scan with this profile: ", terminal.Strong(profile.CommandFor(name, "files process FILE")))
 		profile.PrintSelectHint(name)
 	}
 	return nil

@@ -111,11 +111,11 @@ sc profile list
 
 ```
 Profiles
-  Name      Region                         API key
-────────────────────────────────────────────────────────
-* default   us1, Virginia, United States   7c1e…d264
-  proxy     scanii.example.com             sck_Exam…x9Tz
-  staging   localhost:4000                 key
+    Name      Region                         API key
+  ────────────────────────────────────────────────────────
+  * default   us1, Virginia, United States   7c1e…d264
+    proxy     scanii.example.com             sck_Exam…x9Tz
+    staging   localhost:4000                 key
 
 default is used unless you add -p NAME, as in sc -p proxy ping.
 To see a full key, run sc profile list NAME.

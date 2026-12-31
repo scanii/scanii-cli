@@ -110,11 +110,11 @@ func TestListNamesTheSelectedProfile(t *testing.T) {
 	same(t, r.stdout, `
 
 Profiles
-  Name      Region                         API key
-──────────────────────────────────────────────────
-* staging   us1, Virginia, United States   key
-  default   us1, Virginia, United States   key
-  prod      us1, Virginia, United States   key
+    Name      Region                         API key
+  ──────────────────────────────────────────────────
+  * staging   us1, Virginia, United States   key
+    default   us1, Virginia, United States   key
+    prod      us1, Virginia, United States   key
 
 staging is used unless you add -p NAME, as in sc -p default ping.
 `)
@@ -240,9 +240,22 @@ func TestSuggestedCommandsAfterSelect(t *testing.T) {
 ✔ Saved as the profile named default. The API key wasn't checked.
 
 To check it, run sc -p default ping.
-To use it without -p, run sc profile select default.
+To use it without -p: sc profile select default
 `)
 	contains(t, c.run(t, "profile", "list").stdout, "* staging ")
+}
+
+// A link that leads nowhere isn't the same as never having picked.
+func TestSelectionThatIsABrokenLink(t *testing.T) {
+	c, used := newSelect(t)
+	if err := os.Symlink(filepath.Join(c.home, "gone"), c.config("selected-profile")); err != nil {
+		t.Skipf("no links here: %s", err)
+	}
+	r := used.uses(t, c, "", "ping")
+	r.mustFail(t)
+	contains(t, r.stderr, "sc can't tell which profile is your default: ")
+	c.run(t, "profile", "select", "prod").mustSucceed(t)
+	used.uses(t, c, "prod", "ping").mustSucceed(t)
 }
 
 func TestSelectOddNames(t *testing.T) {
@@ -250,8 +263,8 @@ func TestSelectOddNames(t *testing.T) {
 	for _, name := range []string{"-qa", "my work"} {
 		r := c.run(t, "profile", "create", "--endpoint", "localhost:1", "--credentials", "k:s", "--", name)
 		r.mustSucceed(t)
-		_, command, _ := strings.Cut(r.stdout, "To use it without -p, run sc ")
-		if want := map[string]string{"-qa": "profile select -- -qa.\n", "my work": "profile select 'my work'.\n"}[name]; command != want {
+		_, command, _ := strings.Cut(r.stdout, "To use it without -p: sc ")
+		if want := map[string]string{"-qa": "profile select -- -qa\n", "my work": "profile select 'my work'\n"}[name]; command != want {
 			t.Errorf("suggested %q, want %q", command, want)
 		}
 		c.run(t, "profile", "select", "--", name).mustSucceed(t)

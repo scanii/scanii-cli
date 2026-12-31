@@ -374,10 +374,10 @@ func TestProfileList(t *testing.T) {
 	same(t, list(), `
 
 Profiles
-  Name      Region           API key
-────────────────────────────────────
-  local     localhost:4000   key
-  local-2   localhost:8081   key
+    Name      Region           API key
+  ────────────────────────────────────
+    local     localhost:4000   key
+    local-2   localhost:8081   key
 
 You have no default profile yet. To pick one, run sc profile select.
 `)
@@ -388,13 +388,13 @@ You have no default profile yet. To pick one, run sc profile select.
 	same(t, list(), `
 
 Profiles
-  Name      Region                         API key
-────────────────────────────────────────────────────────
-* default   us1, Virginia, United States   7c1e…d264
-  ca1       ca1, Montreal, Canada          7c1e…d264
-  local     localhost:4000                 key
-  local-2   localhost:8081                 key
-  proxy     scanii.example.com             sck_Exam…x9Tz
+    Name      Region                         API key
+  ────────────────────────────────────────────────────────
+  * default   us1, Virginia, United States   7c1e…d264
+    ca1       ca1, Montreal, Canada          7c1e…d264
+    local     localhost:4000                 key
+    local-2   localhost:8081                 key
+    proxy     scanii.example.com             sck_Exam…x9Tz
 
 default is used unless you add -p NAME, as in sc -p ca1 ping.
 To see a full key, run sc profile list NAME.

@@ -142,9 +142,19 @@ func replaceFile(path string, content []byte) error {
 	if err != nil {
 		return err
 	}
+	return whenFree(func() error { return os.Rename(f.Name(), path) })
+}
+
+// removeFile deletes a file that another sc can be reading.
+func removeFile(path string) error {
+	return whenFree(func() error { return os.Remove(path) })
+}
+
+// whenFree changes a file. Windows refuses that while another program has the file
+// open, which is brief.
+func whenFree(change func() error) error {
 	for try := 1; ; try++ {
-		err = os.Rename(f.Name(), path)
-		// Windows refuses while another program has the file open, which is brief
+		err := change()
 		if runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission) || try == 20 {
 			return err
 		}

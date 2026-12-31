@@ -131,8 +131,10 @@ func listCommand() *cobra.Command {
 					terminal.Warn(u.String())
 				}
 				list := listJSON{Profiles: []profileJSON{}}
+				// once, so that a pick at this moment can't mark two of them
+				current, currentErr := InUse()
 				for _, p := range saved {
-					list.Profiles = append(list.Profiles, newProfileJSON(p.name, p.Profile, IsInUse(p.name)))
+					list.Profiles = append(list.Profiles, newProfileJSON(p.name, p.Profile, currentErr == nil && p.name == current))
 				}
 				return terminal.WriteJSON(list)
 			}

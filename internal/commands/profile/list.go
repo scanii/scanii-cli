@@ -63,7 +63,7 @@ func printList(saved []named, failed []unreadable) {
 		column = "Uses"
 	}
 	terminal.Print(terminal.Strong("Profiles"))
-	terminal.RuledTable("", []string{"  Name", "Region", column}, rows)
+	terminal.RuledTable("  ", []string{"  Name", "Region", column}, rows)
 
 	is := func(name string) bool { return name == current }
 	pick := []string{" To pick one, run ", terminal.Strong("sc profile select"), "."}

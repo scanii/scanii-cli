@@ -85,8 +85,8 @@ func profileChoices(saved []named) []terminal.Choice {
 	}
 	choices := make([]terminal.Choice, len(saved))
 	for i, p := range saved {
-		name := terminal.Clean(p.name)
-		choices[i] = terminal.Choice{Row: fmt.Sprintf("%-*s  %-*s  %s", names, name, regions, p.Region(), p.uses()), Answer: name}
+		// no answer: use says which one it is now
+		choices[i] = terminal.Choice{Row: fmt.Sprintf("%-*s  %-*s  %s", names, terminal.Clean(p.name), regions, p.Region(), p.uses())}
 	}
 	return choices
 }
@@ -177,7 +177,7 @@ func setInUse(name string) (p *Profile, changed bool, err error) {
 		return nil, false, err
 	}
 	if name == DefaultProfileName {
-		return p, true, os.Remove(path)
+		return p, true, removeFile(path)
 	}
 	return p, true, replaceFile(followLink(path), []byte(name+"\n"))
 }
@@ -196,11 +196,15 @@ func deselect(name string) (bool, error) {
 	if !IsInUse(name) {
 		return false, nil
 	}
+	// another sc can have created it again since, and picked it
+	if p, err := read(name); err == nil && !p.unused() {
+		return false, nil
+	}
 	path, err := selectedPath()
 	if err != nil {
 		return false, err
 	}
-	return true, os.Remove(path)
+	return true, removeFile(path)
 }
 
 func selectedPath() (string, error) {
@@ -242,7 +246,7 @@ func Label(name string) string {
 // PrintSelectHint says how to use the named profile without -p, if it takes one.
 func PrintSelectHint(name string) {
 	if !IsInUse(name) {
-		terminal.Print("To use it without -p, run ", terminal.Strong(argHint("select", name)), ".")
+		terminal.Print("To use it without -p: ", terminal.Strong(argHint("select", name)))
 	}
 }
 

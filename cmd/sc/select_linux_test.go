@@ -27,7 +27,10 @@ func TestSelectOnATerminal(t *testing.T) {
 	if code != 0 {
 		t.Errorf("exit code %d", code)
 	}
-	contains(t, out, "Which profile should be your default? \x1b[1mstaging\x1b[0m\n", "staging\x1b[0m is now your default profile\n")
+	// what stays on the screen is what follows the last time the list was erased
+	if _, after, _ := strings.Cut(out[strings.LastIndex(out, "\x1b[J"):], "\x1b[J"); after != "\x1b[32m✔\x1b[0m \x1b[1mstaging\x1b[0m is now your default profile\n" {
+		t.Errorf("left %q on the screen", after)
+	}
 	used.uses(t, c, "staging", "ping").mustSucceed(t)
 
 	s := c.session(t, nil, [][2]string{{hint, down}, {hint, "\x03"}}, "profile", "select")
@@ -70,7 +73,9 @@ func TestSelectASignIn(t *testing.T) {
 	c.createProfile(t, "", "localhost:1", "key:secret")
 	r := c.login(t, "-p", "work")
 	r.mustSucceed(t)
-	contains(t, r.stdout, "Profile:        work\n", "\nTo use it without -p, run sc profile select work.\n")
+	contains(t, r.stdout, "Profile:        work\n", "\n\nTo scan with this profile: sc -p work files process FILE\nTo use it without -p: sc profile select work\n")
+	lacks(t, c.login(t, "-p", "other", "--json").stdout, "To scan", "To use")
+	c.sc(t, "profile", "delete", "other").mustSucceed(t)
 
 	out, code := c.screen(t, c.env, [][2]string{{"Enter to pick", down}, {"Enter to pick", "\r"}}, "profile", "select")
 	if code != 0 {
@@ -101,7 +106,7 @@ func TestSelectASignIn(t *testing.T) {
 	r = c.login(t)
 	r.mustSucceed(t)
 	contains(t, r.stdout, "Profile:        work\n")
-	lacks(t, r.stdout, "To use it without -p")
+	lacks(t, r.stdout, "To use it without -p", "To scan with")
 	if c.profileFile(t, "work") == "" || !strings.Contains(c.profileFile(t, "default"), "key:secret") {
 		t.Error("it signed in to another profile")
 	}

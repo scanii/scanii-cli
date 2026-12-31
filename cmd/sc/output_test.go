@@ -144,9 +144,9 @@ FINDINGS  http://ENDPOINT/static/samples/malware
 		{[]string{"profile", "list"}, `
 
 Profiles
-  Name      Region            API key
-─────────────────────────────────────
-* default   ENDPOINT   key
+    Name      Region            API key
+  ─────────────────────────────────────
+  * default   ENDPOINT   key
 `},
 		{[]string{"profile", "list", "default"}, `
 
@@ -159,7 +159,7 @@ default
 ✔ Saved as the staging profile. The API key wasn't checked.
 
 To check it, run sc -p staging ping.
-To use it without -p, run sc profile select staging.
+To use it without -p: sc profile select staging
 `},
 		{[]string{"profile", "create", "--endpoint", endpoint, "--credentials", "key:secret"}, `
 ✔ Saved as your default profile. The API key wasn't checked.
