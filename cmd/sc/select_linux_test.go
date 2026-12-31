@@ -118,11 +118,8 @@ func TestSelectASignIn(t *testing.T) {
 		t.Error("it signed in to another profile")
 	}
 
-	c.site.set(func() {
-		c.site.refuse = func(w http.ResponseWriter, _ *http.Request) bool {
-			w.WriteHeader(http.StatusUnauthorized)
-			return true
-		}
-	})
+	c.site.refuseWith(refusal{http.StatusUnauthorized, "unknown_token"})
 	contains(t, c.sc(t, "ping").stderr, "Run sc login to sign in again.")
+	out, _ = c.screen(t, c.env, [][2]string{{"Enter to pick", "\x1b"}}, "profile", "select")
+	contains(t, out, "bob@example.com on Acme Inc (sign-in has ended)")
 }

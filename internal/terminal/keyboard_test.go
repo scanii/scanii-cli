@@ -93,6 +93,31 @@ func testKeyboard(t *testing.T, in *os.File, press func(keys string)) {
 		t.Fatalf("down and Enter: got %d, %v, want 1", r.index, r.err)
 	}
 
+	// an arrow key in pieces moves, unless a busy computer holds up the second piece
+	// for longer than sc waits, which can't happen every time
+	moved := false
+	for try := 0; try < 20 && !moved; try++ {
+		done := ask()
+		press("\x1b")
+		time.Sleep(20 * time.Millisecond)
+		press("[B")
+		select {
+		case <-done:
+			continue
+		case <-time.After(2 * escWait):
+		}
+		out.waitFor(t, chooseHint)
+		press("\r")
+		r := answer(done)
+		if r.err != nil || r.index != 1 {
+			t.Fatalf("an arrow in pieces and Enter: got %d, %v, want 1", r.index, r.err)
+		}
+		moved = true
+	}
+	if !moved {
+		t.Error("an arrow key in pieces always counts as Esc")
+	}
+
 	restore, err := makeRaw(in)
 	if err != nil {
 		t.Fatal(err)
