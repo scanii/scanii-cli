@@ -3,6 +3,7 @@ package profile
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
@@ -28,15 +29,29 @@ func compareNames(a, b named) int {
 
 // printList shows at least one profile, sorted by compareNames.
 func printList(saved []named) {
-	shortened := false
+	shortened, signedIn := false, false
+	var withKey []int
 	rows := make([][]string, len(saved))
 	for i, p := range saved {
 		key := shortKey(p.APIKey())
 		shortened = shortened || key != p.APIKey()
-		rows[i] = []string{terminal.Clean(p.name), p.regionAndPlace(), terminal.Clean(key)}
+		uses := key
+		if p.SignIn != nil {
+			signedIn, uses = true, p.SignIn.Email+" on "+p.SignIn.AccountName
+		} else {
+			withKey = append(withKey, i)
+		}
+		rows[i] = []string{terminal.Clean(p.name), p.RegionAndPlace(), terminal.Clean(uses)}
+	}
+	column := "API key"
+	if signedIn {
+		column = "Uses"
+		for _, i := range withKey {
+			rows[i][2] = "API key " + rows[i][2]
+		}
 	}
 	terminal.Print(terminal.Strong("Profiles"))
-	terminal.RuledTable("  ", []string{"Name", "Region", "API key"}, rows)
+	terminal.RuledTable("  ", []string{"Name", "Region", column}, rows)
 
 	other := slices.IndexFunc(saved, func(p named) bool { return p.name != DefaultProfileName })
 	explain := saved[0].name == DefaultProfileName && other >= 0
@@ -66,4 +81,18 @@ func shortKey(key string) string {
 		return prefix + short
 	}
 	return short
+}
+
+// printSignIn shows the details of a profile that is signed in.
+func printSignIn(name string, p *Profile) {
+	ends := terminal.FormatDate(p.SignIn.Token.Expires.Format(time.RFC3339))
+	terminal.Print()
+	terminal.Print(terminal.Strong(terminal.Clean(name)))
+	terminal.Fields(14, []terminal.Row{
+		{Name: "Endpoint", Value: terminal.Clean(p.Endpoint)},
+		{Name: "Signed in as", Value: terminal.Clean(p.SignIn.Email)},
+		{Name: "Account", Value: terminal.Clean(p.SignIn.AccountName)},
+		{Name: "Since", Value: terminal.FormatTime(p.CreatedAt.Format(time.RFC3339))},
+		{Name: "Ends", Value: ends + ", or after 7 days without use"},
+	})
 }

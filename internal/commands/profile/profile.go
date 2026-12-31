@@ -3,8 +3,10 @@ package profile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,6 +21,7 @@ import (
 	"github.com/uvasoftware/scanii-cli/internal/buildinfo"
 	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
+	"github.com/uvasoftware/scanii-cli/internal/hosts"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
@@ -49,7 +52,7 @@ func createCommand() *cobra.Command {
 			if len(args) > 0 {
 				name = args[0]
 			}
-			if err := validateProfileName(name); err != nil {
+			if err := ValidateName(name); err != nil {
 				return err
 			}
 
@@ -97,6 +100,10 @@ func listCommand() *cobra.Command {
 					return terminal.WriteJSON(listJSON{[]profileJSON{newProfileJSON(name, config)}})
 				}
 
+				if config.SignIn != nil {
+					printSignIn(name, config)
+					return nil
+				}
 				key := terminal.Clean(config.APIKey())
 				if config.APISecret() != "" {
 					// never the secret: this output ends up in screen shares and support messages
@@ -112,24 +119,18 @@ func listCommand() *cobra.Command {
 				return nil
 			}
 
-			dir, err := ConfigDir()
+			files, err := names()
 			if err != nil {
-				return err
-			}
-
-			entries, err := os.ReadDir(dir)
-			if err != nil && !os.IsNotExist(err) {
 				return err
 			}
 
 			var saved []named
 			var unreadable []string
-			for _, entry := range entries {
-				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			for _, name := range files {
+				config, err := read(name)
+				if err == nil && config.unused() && len(config.Leftover) > 0 {
 					continue
 				}
-				name := strings.TrimSuffix(entry.Name(), ".json")
-				config, err := Load(name)
 				if err != nil {
 					unreadable = append(unreadable, terminal.Clean(fmt.Sprintf("can't read the %s profile: %s", name, err)))
 					continue
@@ -174,11 +175,17 @@ func deleteCommand() *cobra.Command {
 				return err
 			}
 
-			if _, err := os.Stat(p); os.IsNotExist(err) {
+			config, err := read(name)
+			if errors.Is(err, fs.ErrNotExist) || err == nil && config.unused() && len(config.Leftover) > 0 {
 				return terminal.NewMessage(fmt.Sprintf("there's no %q profile. To see the ones you have, run ", name), terminal.Command("sc profile list"), ".")
 			}
 
-			err = os.Remove(p)
+			if err != nil {
+				// a file that can't be read has no sign-in to end
+				err = os.Remove(p)
+			} else {
+				err = remove(name)
+			}
 			if err != nil {
 				return err
 			}
@@ -190,6 +197,19 @@ func deleteCommand() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func remove(name string) error {
+	e, err := Edit(name)
+	if err != nil {
+		return err
+	}
+	defer e.Close()
+	if err := e.SignOut(); err != nil {
+		return err
+	}
+	e.Tidy(context.Background(), tidyTimeout)
+	return nil
 }
 
 const DefaultProfileName = "default"
@@ -209,6 +229,12 @@ func CommandFor(name, args string) string {
 // CreateHint is the command that creates, or saves again, the named profile.
 func CreateHint(name string) string {
 	return createHint(name, "")
+}
+
+// CreateWithKeyHint is the command that saves a key in the named profile without
+// asking for it.
+func CreateWithKeyHint(name string) string {
+	return createHint(name, "--endpoint api-us1.scanii.com --credentials KEY:SECRET")
 }
 
 func createHint(name, options string) string {
@@ -246,6 +272,26 @@ type Profile struct {
 	CreatedAt   time.Time `json:"createdAt"`
 	Version     *string   `json:"version"`
 	Credentials string    `json:"credentials"`
+	// SignIn is there in place of Credentials after "sc login".
+	SignIn *SignIn `json:"signIn,omitempty"`
+	// Leftover are tokens the profile doesn't use, or not yet: they are signed out
+	// and removed from here when their time comes, see Tidy.
+	Leftover []StoredToken `json:"leftover,omitempty"`
+	TidiedAt time.Time     `json:"tidiedAt,omitzero"`
+
+	name string
+}
+
+// Name is the name the profile was loaded with.
+func (c *Profile) Name() string { return c.name }
+
+// ShowHeader opens the output of a command that uses the profile.
+func (c *Profile) ShowHeader() {
+	if c.SignIn != nil {
+		terminal.AccountHeader(c.Endpoint, fmt.Sprintf("signed in as %s on %s", c.SignIn.Email, c.SignIn.AccountName))
+		return
+	}
+	terminal.AccountHeader(c.Endpoint, "API key "+c.APIKey())
 }
 
 // ApiKey returns the key portion of the credentials (before the colon).
@@ -313,6 +359,22 @@ func (c *Profile) Client(opts ...Option) (*client.Client, error) {
 		scheme = "http"
 	}
 	dest := fmt.Sprintf("%s://%s/v2.2", scheme, c.Endpoint)
+	authorize := func(req *http.Request) { req.SetBasicAuth(c.APIKey(), c.APISecret()) }
+	var signedIn []client.ClientOption
+	if c.SignIn != nil {
+		// from the region: anything can have written the endpoint in the file
+		address, err := hosts.APIFor(c.SignIn.Region)
+		if err != nil {
+			return nil, terminal.NewMessage("this profile's file is damaged or was changed outside sc: ", err, ". Run ", terminal.Command(LoginHint(c.name)), " to sign in again.")
+		}
+		token, err := c.SignIn.token(context.Background(), c.name)
+		if err != nil {
+			return nil, err
+		}
+		dest = address + "/v2.2"
+		authorize = func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+string(token)) }
+		signedIn = append(signedIn, client.WithSignIn(c.SignIn.AccountName))
+	}
 
 	// a command that makes one request has nothing to pool, so the default is
 	// what the transport would have used anyway
@@ -321,9 +383,9 @@ func (c *Profile) Client(opts ...Option) (*client.Client, error) {
 		o(&cfg)
 	}
 
-	return client.New(dest,
+	return client.New(dest, append(signedIn,
 		client.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
-			req.SetBasicAuth(c.APIKey(), c.APISecret())
+			authorize(req)
 			req.Header.Set("User-Agent", buildinfo.UserAgent())
 			return nil
 		}),
@@ -342,7 +404,7 @@ func (c *Profile) Client(opts ...Option) (*client.Client, error) {
 				MaxIdleConnsPerHost: cfg.maxIdleConns,
 			},
 		}),
-	)
+	)...)
 }
 
 // ConfigDir returns the base directory for storing profiles.
@@ -366,7 +428,8 @@ func ConfigPath(profileName string) (string, error) {
 	return filepath.Join(dir, profileName+".json"), nil
 }
 
-func validateProfileName(profileName string) error {
+// ValidateName refuses a name that a profile can't have.
+func ValidateName(profileName string) error {
 	if profileName == "" {
 		return terminal.NewMessage("profile names can't be empty.")
 	}
@@ -383,11 +446,38 @@ func EnsureConfigDir() error {
 	if err != nil {
 		return err
 	}
-	return os.MkdirAll(dir, 0755) // #nosec G301 -- the profile files inside are written 0600
+	return os.MkdirAll(dir, 0700)
 }
 
 // Load reads and parses a profile by name.
 func Load(profileName string) (*Profile, error) {
+	config, err := read(profileName)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && config.unused() && len(config.Leftover) > 0 {
+		if profileName == DefaultProfileName {
+			return nil, terminal.NewMessage("sc isn't set up yet. To add your API key, run ", terminal.Command(CreateHint(profileName)), ".")
+		}
+		return nil, terminal.NewMessage(fmt.Sprintf("there's no %q profile. To create it, run ", profileName), terminal.Command(CreateHint(profileName)), ".")
+	}
+	if err != nil {
+		return nil, err
+	}
+	config.name = profileName
+	return config, nil
+}
+
+// LoadWithKey is Load for a command that a sign-in can't run. The command is how
+// the error repeats it.
+func LoadWithKey(profileName, command string) (*Profile, error) {
+	config, err := Load(profileName)
+	if err != nil || config.SignIn == nil {
+		return config, err
+	}
+	return nil, terminal.NewMessage("this command needs an API key, and this profile is signed in as ", config.SignIn.Email, ".").
+		Line(0, "Use a profile with an API key: ", terminal.Command("sc -p NAME "+command))
+}
+
+// read parses the file of a profile.
+func read(profileName string) (*Profile, error) {
 	config := &Profile{}
 
 	cp, err := ConfigPath(profileName)
@@ -399,12 +489,6 @@ func Load(profileName string) (*Profile, error) {
 
 	fd, err := os.Open(cp) // #nosec G304 -- the profile the user named with -p, under their own config directory
 	if err != nil {
-		if os.IsNotExist(err) {
-			if profileName == DefaultProfileName {
-				return nil, terminal.NewMessage("sc isn't set up yet. To add your API key, run ", terminal.Command(CreateHint(profileName)), ".")
-			}
-			return nil, terminal.NewMessage(fmt.Sprintf("there's no %q profile. To create it, run ", profileName), terminal.Command(CreateHint(profileName)), ".")
-		}
 		return nil, err
 	}
 	defer fd.Close()
@@ -425,32 +509,34 @@ func Load(profileName string) (*Profile, error) {
 	return config, nil
 }
 
-// save writes a profile to disk, setting the CreatedAt timestamp.
+// save writes the API key and the endpoint of a profile, setting the CreatedAt
+// timestamp. A sign-in it replaces is signed out.
 func save(profileName string, config *Profile) error {
-	if err := validateProfileName(profileName); err != nil {
+	if err := ValidateName(profileName); err != nil {
 		return err
 	}
 	config.CreatedAt = time.Now()
 
-	if err := EnsureConfigDir(); err != nil {
-		return err
+	if _, err := read(profileName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// a file that can't be read is replaced like any other
+		path, err := ConfigPath(profileName)
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
 	}
-
-	cp, err := ConfigPath(profileName)
+	e, err := Edit(profileName)
 	if err != nil {
 		return err
 	}
-
-	js, err := json.MarshalIndent(config, "", "  ")
-	if err != nil {
+	defer e.Close()
+	e.dropSignIn()
+	e.Endpoint, e.Credentials, e.Version, e.CreatedAt = config.Endpoint, config.Credentials, config.Version, config.CreatedAt
+	if err := e.write(); err != nil {
 		return err
 	}
-
-	err = os.WriteFile(cp, js, 0600)
-	if err != nil {
-		return err
-	}
-
-	slog.Debug("config saved", "path", cp, "profile", profileName)
+	e.Tidy(context.Background(), tidyTimeout)
 	return nil
 }

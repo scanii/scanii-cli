@@ -257,7 +257,7 @@ func process(ctx context.Context, opts scanOptions) error {
 	if err != nil {
 		return err
 	}
-	terminal.AccountHeader(p.Endpoint, p.APIKey())
+	p.ShowHeader()
 
 	opts.everyFile = terminal.IsJSON()
 	report, err := scan(ctx, p, opts)

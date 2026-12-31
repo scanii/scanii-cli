@@ -32,7 +32,7 @@ func TestChoose(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out strings.Builder
-			got, err := choose(strings.NewReader(tc.keys), &out, 80, "Which?", colors)
+			got, err := choose(strings.NewReader(tc.keys), &out, 80, "Which?", colors, nil)
 			if err != nil || got != tc.want {
 				t.Fatalf("got %d, %v, want %d", got, err, tc.want)
 			}
@@ -48,7 +48,7 @@ func TestChooseCanceled(t *testing.T) {
 	captureOut(func() {})
 	for keys, want := range map[string]error{"\x03": errCanceled, "\x04": errCanceled, "\x1b\x03": errCanceled, "\x1b[B\x03": errCanceled, "": io.EOF} {
 		var out strings.Builder
-		if _, err := choose(strings.NewReader(keys), &out, 80, "Which?", colors); !errors.Is(err, want) {
+		if _, err := choose(strings.NewReader(keys), &out, 80, "Which?", colors, nil); !errors.Is(err, want) {
 			t.Errorf("keys %q: got %v, want %v", keys, err, want)
 		}
 		if !strings.HasSuffix(out.String(), "\x1b[JWhich?\r\n") {
@@ -61,7 +61,7 @@ func TestChooseDrawsOverItself(t *testing.T) {
 	captureOut(func() {})
 	for _, width := range []int{12, 80} {
 		var out strings.Builder
-		if _, err := choose(strings.NewReader("\x1b[B\r"), &out, width, "Which color?", colors); err != nil {
+		if _, err := choose(strings.NewReader("\x1b[B\r"), &out, width, "Which color?", colors, nil); err != nil {
 			t.Fatal(err)
 		}
 		first, _, _ := strings.Cut(out.String(), "\r\x1b[")

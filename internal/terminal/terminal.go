@@ -127,11 +127,11 @@ func Header(text string) {
 
 // AccountHeader opens the output of a command that uses an account. JSON has
 // both in it.
-func AccountHeader(endpoint, key string) {
+func AccountHeader(endpoint, who string) {
 	if IsJSON() {
 		return
 	}
-	Header(Faint(Clean(fmt.Sprintf("%s, API key %s", endpoint, key))))
+	Header(Faint(Clean(fmt.Sprintf("%s, %s", endpoint, who))))
 }
 
 // Print writes one line, or a blank one without arguments, to stdout. The text
@@ -213,6 +213,13 @@ func Warn(message string) {
 func Say(message string) {
 	ClearLine()
 	_, _ = fmt.Fprintln(stderr, message)
+}
+
+// Note tells a person on stderr what is going on, apart from the result.
+func Note(message string) {
+	if stderrIsScreen() {
+		_, _ = fmt.Fprintln(stderr, message)
+	}
 }
 
 // ClearLine erases the current line, so that a message can be printed over a

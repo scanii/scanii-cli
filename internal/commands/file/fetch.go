@@ -32,7 +32,7 @@ func fetchCommand(ctx context.Context, profileName, metadata *string, perf *bool
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(config.Endpoint, config.APIKey())
+			config.ShowHeader()
 
 			c, err := config.Client()
 			if err != nil {

@@ -197,6 +197,8 @@ Users
 sc: Scanii from your terminal
 
 Set up
+  login              Sign in with your browser, without an API key
+  logout             Sign out
   profile            Save an API key and region
   ping               Check your connection and API key
   account            See your account, API keys and users

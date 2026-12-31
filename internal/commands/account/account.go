@@ -25,11 +25,11 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 		Short: "See your account, API keys and users",
 		Long:  `See your account, API keys and users. Detailed API documentation can be found here: https://uvasoftware.github.io/openapi/v22/#/General/account`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			config, err := profile.Load(*profileName)
+			config, err := profile.LoadWithKey(*profileName, "account")
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(config.Endpoint, config.APIKey())
+			config.ShowHeader()
 
 			c, err := config.Client()
 			if err != nil {

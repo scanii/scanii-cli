@@ -21,6 +21,16 @@ import (
 
 type service struct {
 	client *client.Client
+	// profile is the name of the profile, for what to do about a refusal
+	profile string
+}
+
+// refused is why the API didn't take a file.
+func (s *service) refused(resp *client.Response, apiErr *client.ErrorResponse) error {
+	if err := profile.SignInRefused(resp, s.profile); err != nil {
+		return err
+	}
+	return apiError(resp.StatusCode, resp.Header, apiErr)
 }
 
 // newService returns a service whose client pools enough connections for
@@ -31,7 +41,7 @@ func newService(p *profile.Profile, maxConcurrency int) (*service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &service{client: c}, nil
+	return &service{client: c, profile: p.Name()}, nil
 }
 
 type consumer func(record resultRecord)
@@ -297,7 +307,7 @@ func (s *service) send(ctx context.Context, item workItem, r resultRecord, opts 
 		if result.OutOfCredits() {
 			r.err = result.Explain(errOutOfCredits, "")
 		} else if result.StatusCode != http.StatusAccepted {
-			r.err = apiError(result.StatusCode, result.Header, result.Error)
+			r.err = s.refused(&result.Response, result.Error)
 			slog.Debug("api error processing file", "path", path, "status", result.StatusCode, "error", r.err.Error())
 		} else if result.Pending == nil || result.Pending.ID == nil || *result.Pending.ID == "" {
 			r.err = errNoID
@@ -343,7 +353,7 @@ func (s *service) send(ctx context.Context, item workItem, r resultRecord, opts 
 		} else if result.StatusCode != http.StatusCreated {
 			// there is no result to check the checksum against, and the
 			// error the API returned is the one worth reporting
-			r.err = apiError(result.StatusCode, result.Header, result.Error)
+			r.err = s.refused(&result.Response, result.Error)
 			slog.Debug("api error processing file", "path", path, "status", result.StatusCode, "error", r.err.Error())
 			slog.Debug("skipping checksum verification, the api returned an error", "path", path)
 		} else {

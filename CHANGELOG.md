@@ -2,9 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `sc login` signs in with the browser, without an API key, and `sc logout` signs out. The sign-in is kept in the password store of the computer, or in the profile file on a Linux computer without one. A sign-in can scan files and get the results of its own scans; other commands say that they need a key (#139).
+- JSON output has `signed_in` next to `api_key` in `sc ping` and `sc profile list`. One of them is `null`: for a profile that is signed in, that is `api_key`, which was never `null` before (#139).
+
 ### Changed
 
 - When the API answers that there are too many requests, `sc files process` and `sc files async` wait as long as it asks, send fewer files at once and send the refused file again, up to 8 times in all. They say so on stderr, and stop trying again after 5 minutes in which no file got through. The file used to fail right away (#137).
+- Profile files are replaced in one step, so that a run that is stopped can't leave half a file, and new installs create their folder for you only (#139).
 
 ## [1.16.0] — 2026-12-30
 

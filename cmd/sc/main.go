@@ -10,6 +10,7 @@ import (
 	"github.com/uvasoftware/scanii-cli/internal/commands/account"
 	"github.com/uvasoftware/scanii-cli/internal/commands/authtoken"
 	"github.com/uvasoftware/scanii-cli/internal/commands/file"
+	"github.com/uvasoftware/scanii-cli/internal/commands/login"
 	"github.com/uvasoftware/scanii-cli/internal/commands/ping"
 	"github.com/uvasoftware/scanii-cli/internal/commands/profile"
 	"github.com/uvasoftware/scanii-cli/internal/commands/server"
@@ -30,7 +31,7 @@ func main() {
 	if terminal.WantsJSON(os.Args[1:]) {
 		terminal.UseJSON()
 	}
-	err := rootCommand().Execute()
+	err := rootCommand().ExecuteContext(context.Background())
 	if err == nil && terminal.IsJSON() && !terminal.JSONWritten() {
 		// help, for one: without a document, a script must not see a success
 		err = terminal.NewMessage("this has no JSON output. Run it without ", terminal.Command("--json"), ".")
@@ -73,6 +74,7 @@ func rootCommand() *cobra.Command {
 			}
 
 			exitOnSignals(cmd.CommandPath() == "sc server")
+			profile.TidyAll(cmd.Context())
 			return nil
 		},
 	}
@@ -96,6 +98,8 @@ func rootCommand() *cobra.Command {
 	rootCmd.PersistentFlags().BoolVarP(&asJSON, terminal.JSONFlag, terminal.JSONShorthand, false, "print the result as JSON, for scripts")
 	// what cobra prints itself, such as help
 	rootCmd.SetOut(terminal.Out())
+	rootCmd.AddCommand(login.Command(ctx, &profileArg))
+	rootCmd.AddCommand(login.LogoutCommand(ctx, &profileArg))
 	rootCmd.AddCommand(profile.Command())
 	rootCmd.AddCommand(account.Command(ctx, &profileArg))
 	rootCmd.AddCommand(file.Command(ctx, &profileArg))

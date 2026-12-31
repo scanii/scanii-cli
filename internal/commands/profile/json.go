@@ -16,8 +16,29 @@ type listJSON struct {
 type profileJSON struct {
 	Name string `json:"name"`
 	PlaceJSON
-	APIKey    string  `json:"api_key"`
-	CreatedAt *string `json:"created_at"`
+	// APIKey is null for a profile that is signed in, and SignedIn for one with a key
+	APIKey    *string       `json:"api_key"`
+	SignedIn  *SignedInJSON `json:"signed_in"`
+	CreatedAt *string       `json:"created_at"`
+}
+
+// SignedInJSON is who a profile is signed in as.
+type SignedInJSON struct {
+	Email       string `json:"email"`
+	Name        string `json:"name"`
+	AccountID   string `json:"account_id"`
+	AccountName string `json:"account_name"`
+	ExpiresAt   string `json:"expires_at"`
+}
+
+// Who is what JSON output shows for the profile's key and for its sign-in.
+func (c *Profile) Who() (apiKey *string, signedIn *SignedInJSON) {
+	if s := c.SignIn; s != nil {
+		return nil, &SignedInJSON{Email: s.Email, Name: s.Name, AccountID: s.AccountID, AccountName: s.AccountName,
+			ExpiresAt: s.Token.Expires.UTC().Format(time.RFC3339)}
+	}
+	key := c.APIKey()
+	return &key, nil
 }
 
 type createdJSON struct {
@@ -34,7 +55,8 @@ type deletedJSON struct {
 }
 
 func newProfileJSON(name string, p *Profile) profileJSON {
-	j := profileJSON{Name: name, PlaceJSON: p.Place(), APIKey: p.APIKey()}
+	j := profileJSON{Name: name, PlaceJSON: p.Place()}
+	j.APIKey, j.SignedIn = p.Who()
 	if !p.CreatedAt.IsZero() {
 		created := p.CreatedAt.Format(time.RFC3339Nano)
 		j.CreatedAt = cli.JSONTime(&created)

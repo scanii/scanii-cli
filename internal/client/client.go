@@ -23,6 +23,7 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 	editors    []RequestEditorFn
+	signedInTo string
 }
 
 // New creates a new Client with the given base URL and options.
@@ -39,6 +40,9 @@ func New(baseURL string, opts ...ClientOption) (*Client, error) {
 	hc := *c.httpClient // the caller's own client keeps its policy
 	if hc.CheckRedirect == nil {
 		hc.CheckRedirect = readsOnly
+	}
+	if c.signedInTo != "" {
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	c.httpClient = &hc
 	return c, nil
@@ -60,6 +64,15 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 	}
 }
 
+// WithSignIn is for requests with the token of a sign-in to an account, which
+// only ever goes to the address the client was made for.
+func WithSignIn(account string) ClientOption {
+	return func(c *Client) error {
+		c.signedInTo = account
+		return nil
+	}
+}
+
 // RequestIDHeader carries the API's identifier for a single request, which is
 // what support needs to look one up on the server side.
 const RequestIDHeader = "X-Scanii-Request-Id"
@@ -74,6 +87,11 @@ type Response struct {
 	// Reason is why the API refused the request, in its own words, or empty when
 	// it did not say.
 	Reason string
+	// Code is why the API refused a sign-in, for programs.
+	Code string
+	// SignedInTo is the account of the sign-in the request was made with, or empty
+	// for one with an API key.
+	SignedInTo string
 }
 
 // OutOfCredits reports whether the API refused the request because the account
@@ -230,14 +248,17 @@ func (c *Client) do(ctx context.Context, method, path, contentType string, body 
 
 	data, readErr := io.ReadAll(resp.Body)
 	t.bodyRead()
-	r := &Response{StatusCode: resp.StatusCode, Header: resp.Header, Timings: t.result()}
+	r := &Response{StatusCode: resp.StatusCode, Header: resp.Header, Timings: t.result(), SignedInTo: c.signedInTo}
 	if readErr != nil {
 		return r, nil, fmt.Errorf("reading response body: %w", readErr)
 	}
 	if r.StatusCode >= http.StatusBadRequest {
 		var er ErrorResponse
-		if json.Unmarshal(data, &er) == nil && er.Error != nil {
-			r.Reason = *er.Error
+		if json.Unmarshal(data, &er) == nil {
+			r.Code = er.Code
+			if er.Error != nil {
+				r.Reason = *er.Error
+			}
 		}
 	}
 	return r, data, nil
