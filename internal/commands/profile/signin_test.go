@@ -214,6 +214,35 @@ type forgetful struct{ *memoryStore }
 
 func (forgetful) Set(string, string) error { return nil }
 
+// slowStore never answers a read.
+type slowStore struct{ *memoryStore }
+
+func (slowStore) Get(string) (string, error) { select {} }
+
+func TestTidyHasALimit(t *testing.T) {
+	store, _ := signInSite(t, http.StatusNoContent)
+	e := mustEdit(t)
+	if _, err := e.Reserve(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	passwords.Store = slowStore{store}
+	began := time.Now()
+	if e.Tidy(t.Context(), 50*time.Millisecond) || len(e.Leftover) != 1 {
+		t.Error("it says that it's done")
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("took %s", took)
+	}
+}
+
+func TestDeleteHint(t *testing.T) {
+	for name, want := range map[string]string{"work": "work", "my work": "'my work'", "-x": "-- -x"} {
+		if got := deleteHint(name); got != "sc profile delete "+want {
+			t.Errorf("%q: got %s", name, got)
+		}
+	}
+}
+
 // Every command runs TidyAll, so it can't wait for a sign-in in progress.
 func TestTidyAllLeavesASignInInProgress(t *testing.T) {
 	store, _ := signInSite(t, http.StatusNoContent)

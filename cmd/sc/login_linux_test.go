@@ -513,6 +513,17 @@ func TestSignInInAFileOnRequest(t *testing.T) {
 		t.Errorf("left behind: %d tokens, %s", c.site.tokens(), c.profileFile(t, "default"))
 	}
 	contains(t, c.login(t, "--use-file", "--json").stdout, `"stored_in": "file"`)
+
+	// over a sign-in that the locked store still has
+	go func() {
+		link := c.opened(t)
+		back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
+	}()
+	out, code := c.screen(t, c.env, [][2]string{{"[Y/n] ", "\r"}}, "-p", "work", "login", "--region", "us1", "--use-file")
+	if code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	contains(t, out, "sc couldn't end your previous sign-in yet", "To end it now, open User Settings")
 }
 
 // A store that had the sign-in and is gone has failed: the next one must not end
@@ -545,6 +556,9 @@ func TestLockedStore(t *testing.T) {
 	r = c.sc(t, "ping")
 	r.mustFail(t)
 	contains(t, r.stderr, "sc couldn't read your sign-in")
+	r = c.sc(t, "files", "process", writeFile(t, filepath.Join(c.home, "a.txt"), "hello"))
+	r.mustFail(t)
+	contains(t, r.stderr, "Error: sc couldn't read your sign-in", "it is locked.\nUnlock it and try again")
 }
 
 func TestSignInRefusals(t *testing.T) {

@@ -15,8 +15,12 @@ func Hold() (release func()) {
 }
 
 // WaitForHold waits until nothing is held, at most for limit. Nothing can be held
-// again after it, so sc has to end.
-func WaitForHold(limit time.Duration) {
+// again after it, so sc has to end. It calls waiting first if it has to wait.
+func WaitForHold(limit time.Duration, waiting func()) {
+	if held.TryLock() {
+		return
+	}
+	waiting()
 	for deadline := time.Now().Add(limit); !held.TryLock() && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}

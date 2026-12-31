@@ -54,18 +54,21 @@ func Exists(ctx context.Context) (bool, error) {
 
 // Set saves a secret under a name.
 func Set(ctx context.Context, name, secret string) error {
-	_, err := limited(ctx, func() (struct{}, error) { return struct{}{}, Store.Set(name, secret) })
+	store := Store
+	_, err := limited(ctx, func() (struct{}, error) { return struct{}{}, store.Set(name, secret) })
 	return err
 }
 
 // Get reads a secret, or returns ErrMissing.
 func Get(ctx context.Context, name string) (string, error) {
-	return limited(ctx, func() (string, error) { return Store.Get(name) })
+	store := Store
+	return limited(ctx, func() (string, error) { return store.Get(name) })
 }
 
 // Delete removes a secret. One that isn't there is fine.
 func Delete(ctx context.Context, name string) error {
-	_, err := limited(ctx, func() (struct{}, error) { return struct{}{}, Store.Delete(name) })
+	store := Store
+	_, err := limited(ctx, func() (struct{}, error) { return struct{}{}, store.Delete(name) })
 	if errors.Is(err, ErrMissing) {
 		return nil
 	}

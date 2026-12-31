@@ -127,13 +127,20 @@ func login(ctx context.Context, name string, opts options) error {
 		tidy(ctx, e)
 		return err
 	}
-	tidy(ctx, e)
+	ended := tidy(ctx, e)
 	settle(ctx, e.Profile, name)
-	return show(e.Profile, name, opts.useFile)
+	if err := show(e.Profile, name, opts.useFile); err != nil || ended || terminal.IsJSON() {
+		return err
+	}
+	terminal.Print()
+	terminal.Print("sc couldn't end your previous sign-in yet, and tries again when you next use it.")
+	terminal.Print("To end it now, open User Settings on ", hosts.Portal, ".")
+	return nil
 }
 
-// tidy ends what the sign-in left behind. It is brief: the next run goes on.
-func tidy(ctx context.Context, e *profile.Editor) { e.Tidy(ctx, 5*time.Second) }
+// tidy ends what the sign-in left behind, and reports whether that is done. It is
+// brief: the next run goes on.
+func tidy(ctx context.Context, e *profile.Editor) bool { return e.Tidy(ctx, 5*time.Second) }
 
 // mayReplace asks before a sign-in takes the place of what the profile has.
 func mayReplace(p *profile.Profile, name string) (bool, error) {

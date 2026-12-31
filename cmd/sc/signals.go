@@ -26,7 +26,7 @@ func exitOnSignals(untilStopped bool) {
 	signal.Notify(c, signals...)
 	go func() {
 		sig := <-c
-		cli.WaitForHold(holdLimit)
+		cli.WaitForHold(holdLimit, func() { terminal.Say("Saving your sign-in first, one moment.") })
 		terminal.RestoreForExit()
 		fmt.Fprintf(os.Stderr, "Stopped by %s.\n", signalName(sig))
 		switch {

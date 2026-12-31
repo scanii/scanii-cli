@@ -15,7 +15,8 @@ import (
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
-// lockWait is more than tidying up after another run can take.
+// lockWait is more than tidying up after another run can take. Someone who signs
+// in or out can take longer, and then the other sc has to wait for them.
 const lockWait = 10 * time.Second
 
 // Editor changes a profile while no other sc can.
@@ -57,7 +58,7 @@ func edit(name string, wait time.Duration) (*Editor, error) {
 	if err != nil {
 		_ = lock.Close()
 		return nil, terminal.NewMessage("sc can't read this profile: ", err, ".").
-			Line(0, "To start over, delete it: ", terminal.Command("sc profile delete "+name))
+			Line(0, "To start over, delete it: ", terminal.Command(deleteHint(name)))
 	}
 	return &Editor{Profile: p, name: name, lock: lock}, nil
 }

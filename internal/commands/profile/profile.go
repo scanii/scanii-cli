@@ -231,6 +231,14 @@ func CreateHint(name string) string {
 	return createHint(name, "")
 }
 
+func deleteHint(name string) string {
+	arg := shellQuote(terminal.Clean(name))
+	if strings.HasPrefix(name, "-") {
+		arg = "-- " + arg
+	}
+	return "sc profile delete " + arg
+}
+
 // CreateWithKeyHint is the command that saves a key in the named profile without
 // asking for it.
 func CreateWithKeyHint(name string) string {

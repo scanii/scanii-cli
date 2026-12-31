@@ -881,7 +881,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 
 	svc, err := newService(p, opts.concurrency)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create service: %w", err)
+		return nil, err
 	}
 
 	// results arrive from one goroutine per in-flight file
