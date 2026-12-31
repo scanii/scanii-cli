@@ -148,7 +148,6 @@ func (c *Profile) noteAnswer() func(*client.Response) {
 		if now == ended {
 			return
 		}
-		ended = now
 		e, err := edit(c.name, 0)
 		if err != nil {
 			return
@@ -165,7 +164,9 @@ func (c *Profile) noteAnswer() func(*client.Response) {
 		})
 		if err != nil {
 			slog.Debug("the end of the sign-in wasn't noted", "error", err)
+			return
 		}
+		ended = now
 	}
 }
 
