@@ -245,6 +245,12 @@ func redeem(ctx context.Context, answer returned, verifier, port, name string) (
 		return nil, "no-access", seeBrowser
 	case "not_available":
 		return nil, "not-available", seeBrowser
+	case "two_factor_required":
+		who := "your account requires"
+		if answer.account != "" {
+			who = answer.account + " requires"
+		}
+		return nil, "two-factor", terminal.NewMessage(who, " two-factor authentication. Set it up in your browser, then run ", terminal.Command(profile.LoginHint(name)), " again.")
 	default:
 		return nil, "canceled", seeBrowser
 	}

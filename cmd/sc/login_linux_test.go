@@ -343,6 +343,27 @@ func TestLoginRefusedInTheBrowser(t *testing.T) {
 	}
 }
 
+func TestLoginNeedsTwoFactor(t *testing.T) {
+	for account, want := range map[string]string{
+		"Globex\x1b[31m": "Globex?[31m requires two-factor authentication. Set it up in your browser, then run sc login again.",
+		"":               "your account requires two-factor authentication. Set it up in your browser, then run sc login again.",
+	} {
+		c := newSignIns(t)
+		done := c.start(t, "login", "--region", "us1")
+		link := c.opened(t)
+		q := url.Values{"state": {link.Get("state")}, "error": {"two_factor_required"}, "account_name": {account}}
+		if _, got := back(t, link, "GET", q, ""); got != c.site.URL+"/cli/login/two-factor" {
+			t.Errorf("the browser went to %s", got)
+		}
+		r := done()
+		r.mustFail(t)
+		contains(t, r.stderr, want)
+		if len(c.kept(t)) != 0 || c.profileFile(t, "default") != "" {
+			t.Errorf("left behind: %q", c.kept(t))
+		}
+	}
+}
+
 func TestLoginCodeRefused(t *testing.T) {
 	c := newSignIns(t)
 	done := c.start(t, "login", "--region", "us1")

@@ -13,8 +13,9 @@ import (
 
 const callbackPath = "/callback"
 
-// returned is what the browser brought back: a code, or why there is none.
-type returned struct{ code, reason string }
+// returned is what the browser brought back: a code, or why there is none and, for
+// some reasons, the name of the account it's about.
+type returned struct{ code, reason, account string }
 
 // callback is the address on this computer that the portal sends the browser back
 // to. It takes one answer.
@@ -61,7 +62,7 @@ func (c *callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	c.answers <- returned{code: q.Get("code"), reason: q.Get("error")}
+	c.answers <- returned{code: q.Get("code"), reason: q.Get("error"), account: q.Get("account_name")}
 	page := <-c.page
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
