@@ -90,7 +90,7 @@ func newToken(token string) *portal.SignIn {
 
 func signIn(t *testing.T, e *Editor, token string) {
 	t.Helper()
-	place, err := e.Reserve(t.Context())
+	place, err := e.Reserve(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestReserveNotesTheEntryFirst(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := mustEdit(t).Reserve(t.Context()); err != nil {
+	if _, err := mustEdit(t).Reserve(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.entries) != 1 {
@@ -134,7 +134,7 @@ func TestUseThatFailsKeepsTheOldSignIn(t *testing.T) {
 	store, ended := signInSite(t, http.StatusNoContent)
 	e := mustEdit(t)
 	signIn(t, e, "scut_old")
-	place, err := e.Reserve(t.Context())
+	place, err := e.Reserve(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestKeepThatFailsSignsOut(t *testing.T) {
 			t.Run(name+" "+http.StatusText(status), func(t *testing.T) {
 				store, ended := signInSite(t, status)
 				e := mustEdit(t)
-				place, err := e.Reserve(t.Context())
+				place, err := e.Reserve(t.Context(), false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -217,7 +217,7 @@ func (forgetful) Set(string, string) error { return nil }
 // Every command runs TidyAll, so it can't wait for a sign-in in progress.
 func TestTidyAllLeavesASignInInProgress(t *testing.T) {
 	store, _ := signInSite(t, http.StatusNoContent)
-	if _, err := mustEdit(t).Reserve(t.Context()); err != nil {
+	if _, err := mustEdit(t).Reserve(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	began := time.Now()

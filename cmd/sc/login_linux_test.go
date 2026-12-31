@@ -497,6 +497,24 @@ func TestSignInInAFile(t *testing.T) {
 	}
 }
 
+// The file is there for whoever has a store that doesn't work, and only on request.
+func TestSignInInAFileOnRequest(t *testing.T) {
+	c := newSignIns(t)
+	c.login(t, "-p", "work").mustSucceed(t)
+	writeFile(t, filepath.Join(c.store, "locked"), "")
+	r := c.login(t, "--use-file")
+	r.mustSucceed(t)
+	contains(t, r.stdout, "\nThe sign-in is in a file that only you can read:\n")
+	lacks(t, r.stdout, "no password store")
+	contains(t, c.profileFile(t, "default"), "scut_")
+	c.sc(t, "ping").mustSucceed(t)
+	c.sc(t, "logout").mustSucceed(t)
+	if c.site.tokens() != 1 || c.profileFile(t, "default") != "" {
+		t.Errorf("left behind: %d tokens, %s", c.site.tokens(), c.profileFile(t, "default"))
+	}
+	contains(t, c.login(t, "--use-file", "--json").stdout, `"stored_in": "file"`)
+}
+
 // A store that had the sign-in and is gone has failed: the next one must not end
 // up in a file.
 func TestStoreThatIsGoneIsNotNoStore(t *testing.T) {
@@ -514,11 +532,10 @@ func TestLockedStore(t *testing.T) {
 	lock := writeFile(t, filepath.Join(c.store, "locked"), "")
 	r := c.sc(t, "login", "--region", "us1")
 	r.mustFail(t)
-	contains(t, r.stderr, "sc couldn't use this computer's password store: it is locked.", "Or use an API key instead:")
-	lacks(t, r.stderr, "file that only you can read")
+	contains(t, r.stderr, "sc couldn't use this computer's password store: it is locked.", "Or keep the sign-in in a file that only you can read:\n  sc login --use-file\n")
 	lacks(t, c.profileFile(t, "default"), "scut_")
-	// the key goes to the same profile, not to the default one
-	contains(t, c.sc(t, "-p", "work", "login", "--region", "us1").stderr, "sc profile create work --endpoint")
+	// the hint is for the same profile, not for the default one
+	contains(t, c.sc(t, "-p", "work", "login", "--region", "us1").stderr, "sc -p work login --use-file")
 	if c.site.made != 0 {
 		t.Error("it signed in before finding out")
 	}

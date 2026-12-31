@@ -30,6 +30,7 @@ const (
 
 type options struct {
 	account, region string
+	useFile         bool
 }
 
 type signedInJSON struct {
@@ -61,6 +62,7 @@ You can scan files and get the results of your own scans. The browser has to be 
 	}
 	cmd.Flags().StringVar(&opts.account, "account", "", "ID of the account to sign in to, when you have several")
 	cmd.Flags().StringVar(&opts.region, "region", "", "Region that processes your files, such as us1")
+	cmd.Flags().BoolVar(&opts.useFile, "use-file", false, "Keep the sign-in in a file that only you can read, not in the password store")
 	return cli.WithJSON(cmd)
 }
 
@@ -100,7 +102,7 @@ func login(ctx context.Context, name string, opts options) error {
 		return err
 	}
 
-	place, err := e.Reserve(ctx)
+	place, err := e.Reserve(ctx, opts.useFile)
 	if err != nil {
 		return err
 	}
@@ -127,7 +129,7 @@ func login(ctx context.Context, name string, opts options) error {
 	}
 	tidy(ctx, e)
 	settle(ctx, e.Profile, name)
-	return show(e.Profile, name)
+	return show(e.Profile, name, opts.useFile)
 }
 
 // tidy ends what the sign-in left behind. It is brief: the next run goes on.
@@ -284,7 +286,7 @@ func settle(ctx context.Context, p *profile.Profile, name string) {
 	}
 }
 
-func show(p *profile.Profile, name string) error {
+func show(p *profile.Profile, name string, askedForFile bool) error {
 	in := p.SignIn
 	if terminal.IsJSON() {
 		_, who := p.Who()
@@ -309,8 +311,12 @@ func show(p *profile.Profile, name string) error {
 		if err != nil {
 			return err
 		}
+		why := "This computer has no password store, so the sign-in is in a file that only you can read:"
+		if askedForFile {
+			why = "The sign-in is in a file that only you can read:"
+		}
 		terminal.Print()
-		terminal.Print("This computer has no password store, so the sign-in is in a file that only you can read:")
+		terminal.Print(why)
 		terminal.Print("  ", terminal.Clean(path))
 	}
 	return nil

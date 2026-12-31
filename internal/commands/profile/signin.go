@@ -26,7 +26,7 @@ type SignIn struct {
 }
 
 // StoredToken says where a token is: in the password store under Entry, or right
-// here when the computer has none.
+// here when the computer has none or the person chose the file.
 type StoredToken struct {
 	Entry   string        `json:"entry,omitempty"`
 	Secret  portal.Secret `json:"secret,omitempty"`
@@ -103,8 +103,14 @@ func LoginHint(name string) string { return CommandFor(name, "login") }
 // Reserve makes the place for a new token, before there is one: a store that is
 // locked is found out while there is nothing to lose. The place is noted in the
 // profile file first, so that no token can be where nothing points to it.
-func (e *Editor) Reserve(ctx context.Context) (StoredToken, error) {
+//
+// The place is in the file when the person asks for that, or when the computer has
+// no store. A store that fails is an error.
+func (e *Editor) Reserve(ctx context.Context, useFile bool) (StoredToken, error) {
 	t := StoredToken{Expires: time.Now().Add(longestSignIn).UTC()}
+	if useFile {
+		return t, nil
+	}
 	exists, err := passwords.Exists(ctx)
 	if err == nil && !exists && e.SignIn != nil && !e.SignIn.Token.InFile() {
 		err = errors.New("it isn't running")
@@ -128,8 +134,8 @@ func (e *Editor) Reserve(ctx context.Context) (StoredToken, error) {
 
 func storeFailed(name string, reason error) *terminal.Message {
 	return terminal.NewMessage("sc couldn't use this computer's password store: ", reason, ".").
-		Line(0, "Unlock it and run ", terminal.Command(LoginHint(name)), " again. Or use an API key instead:").
-		Line(2, terminal.Command(CreateWithKeyHint(name)))
+		Line(0, "Unlock it and run ", terminal.Command(LoginHint(name)), " again. Or keep the sign-in in a file that only you can read:").
+		Line(2, terminal.Command(CommandFor(name, "login --use-file")))
 }
 
 // Keep puts a new token in the place reserved for it. It isn't in use before
