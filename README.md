@@ -146,7 +146,7 @@ If it doesn't open, open this link on this device:
 - The browser has to be on this computer. In a container, over SSH or in a script, use an API key.
 - When you're signed in, you can scan files and get the results of your own scans. Other commands, such as `sc account` and `sc auth-token`, need an API key, which can be in another profile: `sc -p NAME auth-token create`.
 - A sign-in ends after 30 days, or after 7 days without use. `sc logout` ends it right away, and so does the "Sign out" button in User Settings on the site.
-- With several accounts, the page in the browser asks which one, or pass its ID with `--account`. `--region us1` skips the question about the region, and so does signing in to the same account as last time: `sc` uses the same region again and says so.
+- With several accounts, the page in the browser asks which one, or pass its ID with `--account`. `--region us1` skips the question about the region, and so does signing in to the same account as last time in a terminal: `sc` uses the same region again and says so.
 - The sign-in is kept in the password store of the computer: Keychain on macOS, Credential Manager on Windows, and the Secret Service (GNOME Keyring, KWallet) on Linux. A Linux computer without one keeps it in the profile file, which only you can read, and `sc` says so. If there is a store and it is locked, `sc login` stops and says so. `--use-file` asks for the file.
 
 ### 2. Test connectivity

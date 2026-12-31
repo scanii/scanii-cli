@@ -502,8 +502,7 @@ func TestLoginRemembersTheRegion(t *testing.T) {
 	lacks(t, again(pick), "same as last time")
 	contains(t, again(), "same as last time")
 
-	c.login(t).mustSucceed(t)
-	c.sc(t, "profile", "delete", "default").mustSucceed(t)
+	c.sc(t, "profile", "delete", "default").mustFail(t) // it's gone since the sc logout
 	lacks(t, again(pick), "same as last time")
 }
 

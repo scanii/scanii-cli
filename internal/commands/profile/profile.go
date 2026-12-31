@@ -175,6 +175,7 @@ func deleteCommand() *cobra.Command {
 				return err
 			}
 
+			forget(name)
 			config, err := read(name)
 			if errors.Is(err, fs.ErrNotExist) || err == nil && config.unused() && len(config.Leftover) > 0 {
 				return terminal.NewMessage(fmt.Sprintf("there's no %q profile. To see the ones you have, run ", name), terminal.Command("sc profile list"), ".")
@@ -189,7 +190,6 @@ func deleteCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			forget(name)
 
 			if terminal.IsJSON() {
 				return terminal.WriteJSON(deletedJSON{Name: name, Deleted: true})
