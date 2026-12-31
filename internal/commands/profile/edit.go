@@ -3,6 +3,7 @@ package profile
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -34,22 +35,9 @@ func edit(name string, wait time.Duration) (*Editor, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := EnsureConfigDir(); err != nil {
-		return nil, err
-	}
-	// never deleted: another sc could be holding it
-	lock, err := os.OpenFile(filepath.Join(filepath.Dir(path), "."+name+".lock"), os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- next to the profile
+	lock, err := lockFile(filepath.Join(filepath.Dir(path), "."+name+".lock"), wait, "this profile")
 	if err != nil {
 		return nil, err
-	}
-	for deadline := time.Now().Add(wait); ; time.Sleep(50 * time.Millisecond) {
-		if err := tryLock(lock); err == nil {
-			break
-		}
-		if !time.Now().Before(deadline) {
-			_ = lock.Close()
-			return nil, terminal.NewMessage("another sc is changing this profile. Let it finish, then try again.")
-		}
 	}
 	p, err := read(name)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -61,6 +49,28 @@ func edit(name string, wait time.Duration) (*Editor, error) {
 			Line(0, "To start over, delete it: ", terminal.Command(deleteHint(name)))
 	}
 	return &Editor{Profile: p, name: name, lock: lock}, nil
+}
+
+// lockFile keeps other runs of sc from changing what the lock is for, until the
+// file it returns is closed.
+func lockFile(path string, wait time.Duration, what string) (*os.File, error) {
+	if err := EnsureConfigDir(); err != nil {
+		return nil, err
+	}
+	// never deleted: another sc could be holding it
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- next to the profiles
+	if err != nil {
+		return nil, err
+	}
+	for deadline := time.Now().Add(wait); ; time.Sleep(50 * time.Millisecond) {
+		if err := tryLock(lock); err == nil {
+			return lock, nil
+		}
+		if !time.Now().Before(deadline) {
+			_ = lock.Close()
+			return nil, terminal.NewMessage("another sc is changing ", what, ". Let it finish, then try again.")
+		}
+	}
 }
 
 // Close lets other runs of sc change the profile again.
@@ -98,15 +108,20 @@ func (e *Editor) write() error {
 	if err != nil {
 		return err
 	}
-	// a rename would replace a link instead of the file it points to
-	if target, err := filepath.EvalSymlinks(path); err == nil {
-		path = target
-	}
-	if err := replaceFile(path, js); err != nil {
+	if err := replaceFile(followLink(path), js); err != nil {
 		return err
 	}
 	slog.Debug("config saved", "path", path, "profile", e.name)
 	return nil
+}
+
+// followLink is the file to replace when path may be a link: a rename would
+// replace the link instead of what it points to.
+func followLink(path string) string {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		return target
+	}
+	return path
 }
 
 // replaceFile writes a private file that is there whole or not at all.
@@ -141,6 +156,38 @@ func replaceFile(path string, content []byte) error {
 // what is left of old ones.
 func (c *Profile) unused() bool {
 	return c.Credentials == "" && c.Endpoint == "" && c.SignIn == nil
+}
+
+// unreadable is a profile whose file can't be read.
+type unreadable struct {
+	name   string
+	reason error
+}
+
+func (u unreadable) String() string {
+	return terminal.Clean(fmt.Sprintf("can't read the %s profile: %s", u.name, u.reason))
+}
+
+// readAll reads the profiles, in the order of the list.
+func readAll() (saved []named, failed []unreadable, err error) {
+	files, err := names()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, name := range files {
+		p, err := read(name)
+		switch {
+		case err != nil:
+			failed = append(failed, unreadable{name, err})
+		case p.unused() && len(p.Leftover) > 0:
+		default:
+			saved = append(saved, named{name, p})
+		}
+	}
+	// without one in use, the list is by name
+	first, _ := InUse()
+	slices.SortFunc(saved, func(a, b named) int { return compareNames(first, a, b) })
+	return saved, failed, nil
 }
 
 // names are the profiles that have a file.

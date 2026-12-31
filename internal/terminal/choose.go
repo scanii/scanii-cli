@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/term"
 )
@@ -56,34 +55,46 @@ func chooseFrom(question string, choices []Choice, last *int) (int, error) {
 		return 0, err
 	}
 	defer restore()
-	return choose(in, stdout, getTerminalWidth(), question, choices, last)
+	width, height := terminalSize()
+	return choose(in, stdout, width, height, question, choices, last)
 }
 
-func choose(in io.Reader, out io.Writer, width int, question string, choices []Choice, last *int) (int, error) {
+func choose(in io.Reader, out io.Writer, width, height int, question string, choices []Choice, last *int) (int, error) {
 	// a line that wraps would throw off the count of lines to draw over
 	fit := func(s string) string {
-		if utf8.RuneCountInString(s) < width {
-			return s
+		cells := 0
+		for i, r := range s {
+			if cells += cellsOf(r); cells >= width {
+				return s[:i]
+			}
 		}
-		return string([]rune(s)[:max(width-1, 0)])
+		return s
 	}
-	// from the question to the hint
-	height := len(choices) + 2
+	// a list longer than the screen would scroll out of reach of the drawing over,
+	// so only the part around the current choice shows: the question, a blank line and
+	// the hint take the other three rows
+	shown := min(len(choices), max(height-3, 1))
+	top := 0
 
 	draw := func(current int) {
+		top = min(max(top, current-shown+1), current)
 		var sb strings.Builder
 		sb.WriteString(fit(question) + "\r\n")
-		for i, c := range choices {
-			if i == current {
+		for i, c := range choices[top : top+shown] {
+			if top+i == current {
 				sb.WriteString(highlight(fit(" > "+c.Row+" ")) + "\r\n")
 			} else {
 				sb.WriteString(fit("   "+c.Row) + "\r\n")
 			}
 		}
-		sb.WriteString("\r\n" + Faint(fit(chooseHint)))
+		hint := chooseHint
+		if shown < len(choices) {
+			hint += fmt.Sprintf(" (%d of %d)", current+1, len(choices))
+		}
+		sb.WriteString("\r\n" + Faint(fit(hint)))
 		_, _ = io.WriteString(out, sb.String())
 	}
-	erase := func() { _, _ = fmt.Fprintf(out, "\r\033[%dA\033[J", height) }
+	erase := func() { _, _ = fmt.Fprintf(out, "\r\033[%dA\033[J", shown+2) }
 
 	current := 0
 	moved := last != nil
@@ -122,6 +133,15 @@ func choose(in io.Reader, out io.Writer, width int, question string, choices []C
 		erase()
 		draw(current)
 	}
+}
+
+// cellsOf is how many columns a character takes, or more: many from here on, such
+// as Chinese and emoji, take two.
+func cellsOf(r rune) int {
+	if r >= 0x1100 {
+		return 2
+	}
+	return 1
 }
 
 // highlight marks the current row, which the ">" does on its own without color.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -147,13 +148,20 @@ func login(ctx context.Context, name string, opts options) error {
 // brief: the next run goes on.
 func tidy(ctx context.Context, e *profile.Editor) bool { return e.Tidy(ctx, 5*time.Second) }
 
+// subject is the named profile at the start of a sentence.
+func subject(name string) string {
+	label := profile.Label(name) // starts with "your" or "the"
+	return strings.ToUpper(label[:1]) + label[1:]
+}
+
+// plain reports whether the profile is the one everybody starts with, which
+// messages only name when they need to.
+func plain(name string) bool { return name == profile.DefaultProfileName && profile.IsInUse(name) }
+
 // mayReplace asks before a sign-in takes the place of what the profile has. One
 // that has ended is no loss.
 func mayReplace(ctx context.Context, p *profile.Profile, name string) (bool, error) {
-	which := "Your default profile"
-	if name != profile.DefaultProfileName {
-		which = "Your " + terminal.Clean(name) + " profile"
-	}
+	which := subject(name)
 	keep := terminal.Strong("sc -p NAME login")
 	var question string
 	preferred := false
@@ -328,7 +336,7 @@ func show(p *profile.Profile, name string, askedForFile, remembered bool) error 
 		region += " (same as last time)"
 	}
 	rows := []terminal.Row{{Name: "Account:", Value: terminal.Clean(in.AccountName)}, {Name: "Region:", Value: region}}
-	if name != profile.DefaultProfileName {
+	if !plain(name) {
 		rows = append(rows, terminal.Row{Name: "Profile:", Value: terminal.Clean(name)})
 	}
 	terminal.Fields(16, rows)
@@ -349,6 +357,10 @@ func show(p *profile.Profile, name string, askedForFile, remembered bool) error 
 		terminal.Print(why)
 		terminal.Print("  ", terminal.Clean(path))
 	}
+	if !profile.IsInUse(name) {
+		terminal.Print()
+		profile.PrintSelectHint(name)
+	}
 	return nil
 }
 
@@ -365,7 +377,11 @@ func logout(ctx context.Context, name string) error {
 		if terminal.IsJSON() {
 			return terminal.WriteJSON(signedOutJSON{Name: name, Ended: true})
 		}
-		terminal.Print("You're not signed in.")
+		if plain(name) {
+			terminal.Print("You're not signed in.")
+		} else {
+			terminal.Print(subject(name), " isn't signed in.")
+		}
 		return nil
 	}
 	email := e.SignIn.Email
@@ -378,11 +394,23 @@ func logout(ctx context.Context, name string) error {
 	}
 	if ended {
 		terminal.Success("Signed out " + terminal.Clean(email))
+		printStillDefault(name)
 		return nil
 	}
 	terminal.Success("Signed out " + terminal.Clean(email) + " on this computer")
 	terminal.Print()
 	terminal.Print("sc couldn't finish signing out with Scanii, and tries again when you next use it.")
 	terminal.Print("To end the sign-in now, open User Settings on ", hosts.Portal, ".")
+	printStillDefault(name)
 	return nil
+}
+
+// printStillDefault says that signing out of the selected profile doesn't go back
+// to another one, which would send the next files to another account.
+func printStillDefault(name string) {
+	if plain(name) || !profile.IsInUse(name) {
+		return
+	}
+	terminal.Print()
+	terminal.Print(terminal.Strong(terminal.Clean(name)), " is still your default profile. To pick another one, run ", terminal.Strong("sc profile select"), ".")
 }

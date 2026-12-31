@@ -15,6 +15,8 @@ type listJSON struct {
 
 type profileJSON struct {
 	Name string `json:"name"`
+	// Default is whether commands use it without -p
+	Default bool `json:"default"`
 	PlaceJSON
 	// APIKey is null for a profile that is signed in, and SignedIn for one with a key
 	APIKey    *string       `json:"api_key"`
@@ -54,10 +56,12 @@ type createdJSON struct {
 type deletedJSON struct {
 	Name    string `json:"name"`
 	Deleted bool   `json:"deleted"`
+	// DefaultProfile is the one in use from now on, or null when sc can't tell
+	DefaultProfile *string `json:"default_profile"`
 }
 
-func newProfileJSON(name string, p *Profile) profileJSON {
-	j := profileJSON{Name: name, PlaceJSON: p.Place()}
+func newProfileJSON(name string, p *Profile, inUse bool) profileJSON {
+	j := profileJSON{Name: name, Default: inUse, PlaceJSON: p.Place()}
 	j.APIKey, j.SignedIn = p.Who()
 	if !p.CreatedAt.IsZero() {
 		created := p.CreatedAt.Format(time.RFC3339Nano)

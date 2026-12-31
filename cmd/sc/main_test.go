@@ -371,14 +371,15 @@ func TestProfileList(t *testing.T) {
 
 	c.createProfile(t, "local-2", "localhost:8081", "key:secret")
 	c.createProfile(t, "local", "localhost:4000", "key:secret")
-	// nothing to explain without a default profile or a shortened key
 	same(t, list(), `
 
 Profiles
   Name      Region           API key
-  ──────────────────────────────────
+────────────────────────────────────
   local     localhost:4000   key
   local-2   localhost:8081   key
+
+You have no default profile yet. To pick one, run sc profile select.
 `)
 
 	c.createProfile(t, "", "api-us1.scanii.com", long+":secret")
@@ -388,8 +389,8 @@ Profiles
 
 Profiles
   Name      Region                         API key
-  ──────────────────────────────────────────────────────
-  default   us1, Virginia, United States   7c1e…d264
+────────────────────────────────────────────────────────
+* default   us1, Virginia, United States   7c1e…d264
   ca1       ca1, Montreal, Canada          7c1e…d264
   local     localhost:4000                 key
   local-2   localhost:8081                 key

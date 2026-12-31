@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -30,11 +29,13 @@ import (
 func Command() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "profile",
-		Short: "Save an API key and region",
-		Long:  "Manage multiple CLI profiles with different API credentials and endpoints",
+		Short: "Save API keys and pick your default profile",
+		Long: `Save API keys and pick your default profile.
+Each profile has an API key or a sign-in, and a region. Commands use your default profile, or another one with -p NAME.`,
 	}
 
 	cmd.AddCommand(cli.WithJSON(createCommand()))
+	cmd.AddCommand(cli.WithJSON(selectCommand()))
 	cmd.AddCommand(cli.WithJSON(listCommand()))
 	cmd.AddCommand(cli.WithJSON(deleteCommand()))
 
@@ -46,7 +47,7 @@ func createCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "create [name]",
-		Short: "Save an API key and region, as the default profile when no name is given",
+		Short: "Save an API key and region, in the profile named default when no name is given",
 		Args:  cli.OptionalArg("name"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := DefaultProfileName
@@ -75,6 +76,7 @@ func createCommand() *cobra.Command {
 			terminal.Success(savedAs(name) + ". The API key wasn't checked.")
 			terminal.Print()
 			terminal.Print("To check it, run ", terminal.Strong(CommandFor(name, "ping")), ".")
+			PrintSelectHint(name)
 			return nil
 		},
 	}
@@ -98,7 +100,7 @@ func listCommand() *cobra.Command {
 					return err
 				}
 				if terminal.IsJSON() {
-					return terminal.WriteJSON(listJSON{[]profileJSON{newProfileJSON(name, config)}})
+					return terminal.WriteJSON(listJSON{[]profileJSON{newProfileJSON(name, config, IsInUse(name))}})
 				}
 
 				if config.SignIn != nil {
@@ -120,44 +122,28 @@ func listCommand() *cobra.Command {
 				return nil
 			}
 
-			files, err := names()
+			saved, unreadable, err := readAll()
 			if err != nil {
 				return err
 			}
-
-			var saved []named
-			var unreadable []string
-			for _, name := range files {
-				config, err := read(name)
-				if err == nil && config.unused() && len(config.Leftover) > 0 {
-					continue
-				}
-				if err != nil {
-					unreadable = append(unreadable, terminal.Clean(fmt.Sprintf("can't read the %s profile: %s", name, err)))
-					continue
-				}
-				saved = append(saved, named{name, config})
-			}
-			slices.SortFunc(saved, compareNames)
-
 			if terminal.IsJSON() {
 				for _, u := range unreadable {
-					terminal.Warn(u)
+					terminal.Warn(u.String())
 				}
 				list := listJSON{Profiles: []profileJSON{}}
 				for _, p := range saved {
-					list.Profiles = append(list.Profiles, newProfileJSON(p.name, p.Profile))
+					list.Profiles = append(list.Profiles, newProfileJSON(p.name, p.Profile, IsInUse(p.name)))
 				}
 				return terminal.WriteJSON(list)
 			}
 			terminal.Print()
 			if len(saved) > 0 {
-				printList(saved)
+				printList(saved, unreadable)
 			} else if len(unreadable) == 0 {
 				terminal.Print("There are no profiles yet. To add your API key, run ", terminal.Strong(CreateHint(DefaultProfileName)), ".")
 			}
 			for _, u := range unreadable {
-				terminal.Warn(u)
+				terminal.Warn(u.String())
 			}
 			return nil
 		},
@@ -192,13 +178,35 @@ func deleteCommand() *cobra.Command {
 				return err
 			}
 
+			wasInUse, err := deselect(name)
+			if err != nil {
+				return terminal.NewMessage(fmt.Sprintf("the %q profile was deleted, but it's still your default one: ", name), err).
+					Line(0, "To pick another one, run ", terminal.Command("sc profile select"), ".")
+			}
 			if terminal.IsJSON() {
-				return terminal.WriteJSON(deletedJSON{Name: name, Deleted: true})
+				j := deletedJSON{Name: name, Deleted: true}
+				if current, err := InUse(); err == nil {
+					j.DefaultProfile = &current
+				}
+				return terminal.WriteJSON(j)
 			}
 			terminal.Success(fmt.Sprintf("Profile %q deleted", name))
+			if wasInUse {
+				printBackToDefault()
+			}
 			return nil
 		},
 	}
+}
+
+// printBackToDefault says which profile is used now that the selected one is gone.
+func printBackToDefault() {
+	terminal.Print()
+	if _, err := Load(DefaultProfileName); err != nil {
+		terminal.Print("It was your default profile. To pick another one, run ", terminal.Strong("sc profile select"), ".")
+		return
+	}
+	terminal.Print("It was your default profile. Now that is ", terminal.Strong(DefaultProfileName), " again. To pick another one, run ", terminal.Strong("sc profile select"), ".")
 }
 
 func remove(name string) error {
@@ -214,11 +222,13 @@ func remove(name string) error {
 	return nil
 }
 
+// DefaultProfileName is the profile in use until another one is selected, see InUse.
 const DefaultProfileName = "default"
 
-// CommandFor is the sc command that uses the named profile.
+// CommandFor is the sc command that uses the named profile, without -p for the one
+// in use.
 func CommandFor(name, args string) string {
-	if name == DefaultProfileName {
+	if IsInUse(name) {
 		return "sc " + args
 	}
 	nameArg := terminal.Clean(name)
@@ -233,12 +243,15 @@ func CreateHint(name string) string {
 	return createHint(name, "")
 }
 
-func deleteHint(name string) string {
+func deleteHint(name string) string { return argHint("delete", name) }
+
+// argHint is the "sc profile" command that takes the name as its argument.
+func argHint(command, name string) string {
 	arg := shellQuote(terminal.Clean(name))
 	if strings.HasPrefix(name, "-") {
 		arg = "-- " + arg
 	}
-	return "sc profile delete " + arg
+	return "sc profile " + command + " " + arg
 }
 
 // CreateWithKeyHint is the command that saves a key in the named profile without
@@ -470,10 +483,7 @@ func EnsureConfigDir() error {
 func Load(profileName string) (*Profile, error) {
 	config, err := read(profileName)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && config.unused() && len(config.Leftover) > 0 {
-		if profileName == DefaultProfileName {
-			return nil, terminal.NewMessage("sc isn't set up yet. To add your API key, run ", terminal.Command(CreateHint(profileName)), ".")
-		}
-		return nil, terminal.NewMessage(fmt.Sprintf("there's no %q profile. To create it, run ", profileName), terminal.Command(CreateHint(profileName)), ".")
+		return nil, notThere(profileName)
 	}
 	if err != nil {
 		return nil, err

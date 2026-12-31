@@ -85,6 +85,8 @@ func TestJSONShapes(t *testing.T) {
 	run("profile-create", "profile", "create", "staging", "--endpoint", "api-us1.scanii.com", "--credentials", "mykey:topsecret")
 	run("profile-list", "profile", "list")
 	run("profile-list", "profile", "list", "staging")
+	run("profile-select", "profile", "select", "staging")
+	run("profile-select", "profile", "select", "staging")
 	run("profile-delete", "profile", "delete", "staging")
 	c.createProfile(t, "", endpoint, "key:secret")
 
