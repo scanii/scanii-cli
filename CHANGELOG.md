@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- When the API answers that there are too many requests, `sc files process` and `sc files async` wait as long as it asks, send fewer files at once and send the refused file again, up to 8 times in all. They say so on stderr, and stop trying again after 5 minutes in which no file got through. The file used to fail right away (#137).
+
 ## [1.16.0] — 2026-12-30
 
 ### Added

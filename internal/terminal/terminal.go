@@ -209,6 +209,12 @@ func Warn(message string) {
 	_, _ = fmt.Fprintf(stdout, "%s %s\n", Strong("Warning:"), message)
 }
 
+// Say tells people on stderr what is going on while a command runs.
+func Say(message string) {
+	ClearLine()
+	_, _ = fmt.Fprintln(stderr, message)
+}
+
 // ClearLine erases the current line, so that a message can be printed over a
 // progress bar without leaving half a bar behind it. It is a no-op when output
 // is not a terminal, where there is no line to overwrite.
