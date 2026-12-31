@@ -188,6 +188,10 @@ func deselect(name string) (bool, error) {
 	if name == DefaultProfileName {
 		return false, nil
 	}
+	// most deletions are of another profile, and have nothing to wait for
+	if current, err := InUse(); err == nil && current != name {
+		return false, nil
+	}
 	// first the profile, so that nobody creates it again during this, and then the
 	// selection. Whoever picks only takes the second.
 	profile, err := lockProfile(name, lockWait)

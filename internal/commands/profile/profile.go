@@ -489,7 +489,8 @@ func Load(profileName string) (*Profile, error) {
 	}
 	var explained *terminal.Message
 	if err != nil && !errors.As(err, &explained) {
-		err = terminal.NewMessage("sc can't read the ", profileName, " profile: ", err, ".")
+		err = terminal.NewMessage("sc can't read the ", profileName, " profile: ", err, ".").
+			Line(0, "To start over, delete it: ", terminal.Command(deleteHint(profileName)))
 	}
 	if err != nil {
 		return nil, err
