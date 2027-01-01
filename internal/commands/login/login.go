@@ -108,10 +108,11 @@ func login(ctx context.Context, name string, opts options) error {
 	if err != nil {
 		return err
 	}
-	in, err := throughBrowser(ctx, command, name, opts.account, func(in *portal.SignIn) error {
+	in, done, err := throughBrowser(ctx, command, name, opts.account, func(in *portal.SignIn) error {
 		place, err = e.Keep(ctx, place, in)
 		return err
 	})
+	defer done() // last, so that the person reads how it went while sc still answers the browser
 	if err != nil {
 		tidy(ctx, e)
 		return err
@@ -199,16 +200,16 @@ func mayReplace(ctx context.Context, p *profile.Profile, name string) (bool, err
 }
 
 // throughBrowser gets a sign-in from the person in the browser (RFC 8252, with
-// PKCE), and saves it with keep.
-func throughBrowser(ctx context.Context, command []string, name, account string, keep func(*portal.SignIn) error) (*portal.SignIn, error) {
+// PKCE), and saves it with keep. The caller calls done when it is
+// about to end, to stop listening for the browser.
+func throughBrowser(ctx context.Context, command []string, name, account string, keep func(*portal.SignIn) error) (in *portal.SignIn, done func(), err error) {
 	state, verifier := rand.Text(), rand.Text()+rand.Text()
 	back, err := listen(state)
 	if err != nil {
-		return nil, terminal.NewMessage("sc couldn't listen for the browser on this computer (", err, ").").
+		return nil, func() {}, terminal.NewMessage("sc couldn't listen for the browser on this computer (", err, ").").
 			Line(0, "Use an API key instead:").
 			Line(2, terminal.Command(profile.CreateWithKeyHint(name)))
 	}
-	defer back.close()
 
 	challenge := sha256.Sum256([]byte(verifier))
 	q := url.Values{
@@ -243,12 +244,12 @@ func throughBrowser(ctx context.Context, command []string, name, account string,
 		}
 		back.finish(page) // first, or a Ctrl+C that waited leaves the browser without a page
 		release()
-		return in, err
+		return in, back.close, err
 	case <-time.After(browserTime):
-		return nil, terminal.NewMessage("sc didn't hear back from the browser in time.").
+		return nil, back.close, terminal.NewMessage("sc didn't hear back from the browser in time.").
 			Line(0, "Run ", terminal.Command(profile.LoginHint(name)), " again and confirm in a browser on this computer, or use an API key.")
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, back.close, ctx.Err()
 	}
 }
 
