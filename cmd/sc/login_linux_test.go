@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -347,6 +349,76 @@ func TestLoginIgnoresOtherRequests(t *testing.T) {
 		t.Errorf("the right one: got %d", status)
 	}
 	done().mustSucceed(t)
+}
+
+// A browser can ask again, as when its first connection was lost, and the
+// request that the person sees must still get the page.
+func TestLoginAnswersABrowserThatAsksAgain(t *testing.T) {
+	c := newSignIns(t)
+	c.env = append(c.env, lingerEnv+"=3s")
+	done := c.start(t, "login", "--region", "us1")
+	link := c.opened(t)
+	good := url.Values{"state": {link.Get("state")}, "code": {"thecode"}}
+	address := "127.0.0.1:" + link.Get("port")
+
+	// connected early, and never used
+	early, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer early.Close()
+	// asked, and gone before the answer
+	lost, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(lost, "GET /callback?%s HTTP/1.1\r\nHost: %s\r\n\r\n", good.Encode(), address); err != nil {
+		t.Fatal(err)
+	}
+	_ = lost.Close()
+
+	for i := range 2 {
+		if status, page := back(t, link, http.MethodGet, good, ""); status != http.StatusSeeOther || page != c.site.URL+"/device/login/done" {
+			t.Errorf("repeat %d: got %d %s", i+1, status, page)
+		}
+	}
+	other := url.Values{"state": good["state"], "code": {"another"}}
+	if status, _ := back(t, link, http.MethodGet, other, ""); status != http.StatusNotFound {
+		t.Errorf("another code: got %d", status)
+	}
+	done().mustSucceed(t)
+	if n := c.site.tokens(); n != 1 {
+		t.Errorf("%d sign-ins", n)
+	}
+}
+
+// The wait for the browser comes after sc has said how it went, an error too.
+func TestLoginSaysHowItWentBeforeItWaits(t *testing.T) {
+	c := newSignIns(t)
+	c.env = append(c.env, lingerEnv+"=3s")
+	cmd := c.command(t, "login", "--region", "us1")
+	cmd.Env = append(cmd.Env, c.env...)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	link := c.opened(t)
+	start := time.Now()
+	back(t, link, http.MethodGet, url.Values{"state": {link.Get("state")}, "error": {"access_denied"}}, "")
+	lines := bufio.NewScanner(stderr)
+	said := time.Duration(0)
+	for lines.Scan() {
+		if strings.Contains(lines.Text(), "Error:") {
+			said = time.Since(start)
+		}
+	}
+	_ = cmd.Wait()
+	if ended := time.Since(start); said == 0 || said > 2*time.Second || ended < 3*time.Second {
+		t.Errorf("said after %s, ended after %s", said, ended)
+	}
 }
 
 func TestLoginRefusedInTheBrowser(t *testing.T) {

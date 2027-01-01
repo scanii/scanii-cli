@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/uvasoftware/scanii-cli/internal/commands/login"
 	"github.com/uvasoftware/scanii-cli/internal/hosts"
 	"github.com/uvasoftware/scanii-cli/internal/passwords"
 )
@@ -13,6 +15,7 @@ const (
 	portalEnv = "SC_TEST_PORTAL"
 	apiEnv    = "SC_TEST_API"
 	storeEnv  = "SC_TEST_STORE"
+	lingerEnv = "SC_TEST_LINGER"
 )
 
 // useTestSignIns points the sc under test at the servers and at the password
@@ -26,6 +29,11 @@ func useTestSignIns() {
 		hosts.API = v
 	}
 	passwords.Store = testStore{os.Getenv(storeEnv)}
+	// short, unless the test is about the wait
+	login.Linger = 50 * time.Millisecond
+	if v, err := time.ParseDuration(os.Getenv(lingerEnv)); err == nil {
+		login.Linger = v
+	}
 }
 
 // testStore is a password store in a folder. None at all is a computer without
