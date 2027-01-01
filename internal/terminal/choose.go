@@ -7,18 +7,23 @@ import (
 	"io"
 	"os"
 	"strings"
-	"unicode/utf8"
+	"time"
 
 	"golang.org/x/term"
 )
 
 // Choice is a row of a list to pick from.
 type Choice struct {
-	// Row is what the list shows, and Answer what stays once it is picked.
+	// Row is what the list shows, and Answer what stays once it is picked. Without
+	// an Answer, neither it nor the question stays.
 	Row, Answer string
 }
 
-const chooseHint = "Use up/down arrows to select, Enter to pick"
+const chooseHint = "Use up/down arrows to select, Enter to pick, Esc to cancel"
+
+// escWait is how long the rest of an arrow key can take to arrive after its Esc, as
+// over a slow connection. Esc on its own takes that long to work.
+const escWait = 100 * time.Millisecond
 
 var errCanceled = errors.New("canceled")
 
@@ -56,34 +61,48 @@ func chooseFrom(question string, choices []Choice, last *int) (int, error) {
 		return 0, err
 	}
 	defer restore()
-	return choose(in, stdout, getTerminalWidth(), question, choices, last)
+	width, height := terminalSize()
+	more := func() bool { return inputWithin(in, escWait) }
+	return choose(in, more, stdout, width, height, question, choices, last)
 }
 
-func choose(in io.Reader, out io.Writer, width int, question string, choices []Choice, last *int) (int, error) {
+// choose asks more whether anything follows an Esc that came on its own.
+func choose(in io.Reader, more func() bool, out io.Writer, width, height int, question string, choices []Choice, last *int) (int, error) {
 	// a line that wraps would throw off the count of lines to draw over
 	fit := func(s string) string {
-		if utf8.RuneCountInString(s) < width {
-			return s
+		cells := 0
+		for i, r := range s {
+			if cells += cellsOf(r); cells >= width {
+				return s[:i]
+			}
 		}
-		return string([]rune(s)[:max(width-1, 0)])
+		return s
 	}
-	// from the question to the hint
-	height := len(choices) + 2
+	// a list longer than the screen would scroll out of reach of the drawing over,
+	// so only the part around the current choice shows: the question, a blank line and
+	// the hint take the other three rows
+	shown := min(len(choices), max(height-3, 1))
+	top := 0
 
 	draw := func(current int) {
+		top = min(max(top, current-shown+1), current)
 		var sb strings.Builder
 		sb.WriteString(fit(question) + "\r\n")
-		for i, c := range choices {
-			if i == current {
+		for i, c := range choices[top : top+shown] {
+			if top+i == current {
 				sb.WriteString(highlight(fit(" > "+c.Row+" ")) + "\r\n")
 			} else {
 				sb.WriteString(fit("   "+c.Row) + "\r\n")
 			}
 		}
-		sb.WriteString("\r\n" + Faint(fit(chooseHint)))
+		hint := chooseHint
+		if shown < len(choices) {
+			hint += fmt.Sprintf(" (%d of %d)", current+1, len(choices))
+		}
+		sb.WriteString("\r\n" + Faint(fit(hint)))
 		_, _ = io.WriteString(out, sb.String())
 	}
-	erase := func() { _, _ = fmt.Fprintf(out, "\r\033[%dA\033[J", height) }
+	erase := func() { _, _ = fmt.Fprintf(out, "\r\033[%dA\033[J", shown+2) }
 
 	current := 0
 	moved := last != nil
@@ -93,7 +112,7 @@ func choose(in io.Reader, out io.Writer, width int, question string, choices []C
 	draw(current)
 	keys := bufio.NewReader(in)
 	for {
-		k, err := readKey(keys)
+		k, err := readKey(keys, more)
 		if err != nil || k == keyCancel {
 			erase()
 			_, _ = io.WriteString(out, question+"\r\n")
@@ -108,7 +127,9 @@ func choose(in io.Reader, out io.Writer, width int, question string, choices []C
 				continue
 			}
 			erase()
-			_, _ = io.WriteString(out, question+" "+Strong(choices[current].Answer)+"\r\n")
+			if answer := choices[current].Answer; answer != "" {
+				_, _ = io.WriteString(out, question+" "+Strong(answer)+"\r\n")
+			}
 			return current, nil
 		case keyUp:
 			current = (current + len(choices) - 1) % len(choices)
@@ -122,6 +143,15 @@ func choose(in io.Reader, out io.Writer, width int, question string, choices []C
 		erase()
 		draw(current)
 	}
+}
+
+// cellsOf is how many columns a character takes, or more: many from here on, such
+// as Chinese and emoji, take two.
+func cellsOf(r rune) int {
+	if r >= 0x1100 {
+		return 2
+	}
+	return 1
 }
 
 // highlight marks the current row, which the ">" does on its own without color.
@@ -144,7 +174,9 @@ const (
 
 // readKey reads one key press. The arrows arrive as ESC [ A, or as ESC O A from a
 // terminal in application mode, with any modifiers as numbers before the letter.
-func readKey(r *bufio.Reader) (key, error) {
+// Any other Esc is the key itself, even with the next key right behind it: an Enter
+// after it must not pick anything.
+func readKey(r *bufio.Reader, more func() bool) (key, error) {
 	b, err := r.ReadByte()
 	if err != nil {
 		return keyOther, err
@@ -159,17 +191,14 @@ func readKey(r *bufio.Reader) (key, error) {
 		return keyOther, nil
 	}
 
-	// Esc on its own does nothing, and must not swallow the key after it
-	for b == 0x1b {
-		if b, err = r.ReadByte(); err != nil {
-			return keyOther, err
-		}
+	if r.Buffered() == 0 && !more() {
+		return keyCancel, nil
 	}
-	switch b {
-	case '[', 'O':
-	default:
-		_ = r.UnreadByte() // it was just read
-		return readKey(r)
+	if b, err = r.ReadByte(); err != nil {
+		return keyOther, err
+	}
+	if b != '[' && b != 'O' {
+		return keyCancel, nil
 	}
 	for {
 		if b, err = r.ReadByte(); err != nil {
@@ -182,6 +211,9 @@ func readKey(r *bufio.Reader) (key, error) {
 			return keyDown, nil
 		case b == 0x03 || b == 0x04:
 			return keyCancel, nil
+		case b == 0x1b: // the key before it never ended
+			_ = r.UnreadByte() // it was just read
+			return readKey(r, more)
 		case b < '0' || b > '?': // the end of some other key
 			return keyOther, nil
 		}

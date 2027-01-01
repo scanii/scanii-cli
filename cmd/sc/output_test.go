@@ -144,9 +144,9 @@ FINDINGS  http://ENDPOINT/static/samples/malware
 		{[]string{"profile", "list"}, `
 
 Profiles
-  Name      Region            API key
-  ───────────────────────────────────
-  default   ENDPOINT   key
+    Name      Region            API key
+  ─────────────────────────────────────
+  * default   ENDPOINT   key
 `},
 		{[]string{"profile", "list", "default"}, `
 
@@ -159,6 +159,7 @@ default
 ✔ Saved as the staging profile. The API key wasn't checked.
 
 To check it, run sc -p staging ping.
+To use it without -p: sc profile select staging
 `},
 		{[]string{"profile", "create", "--endpoint", endpoint, "--credentials", "key:secret"}, `
 ✔ Saved as your default profile. The API key wasn't checked.
@@ -199,7 +200,7 @@ sc: Scanii from your terminal
 Set up
   login              Sign in with your browser, without an API key
   logout             Sign out
-  profile            Save an API key and region
+  profile            Save API keys and pick your default profile
   ping               Check your connection and API key
   account            See your account, API keys and users
 
@@ -276,7 +277,7 @@ func TestErrorsSayWhatToDo(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"ping"}, "sc isn't set up yet. To add your API key, run sc profile create."},
+		{[]string{"ping"}, "you have no default profile yet. To pick one, run sc profile select."},
 		{[]string{"-p", "staging", "ping"}, `there's no "staging" profile. To create it, run sc profile create staging.`},
 		{[]string{"-p", "down", "ping"}, "To start the emulator, run sc server."},
 		{[]string{"files", "process"}, "which file or folder? For example: sc files process invoice.pdf"},

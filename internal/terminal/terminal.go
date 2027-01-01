@@ -79,15 +79,24 @@ func IsTTY() bool {
 
 // getTerminalWidth returns the width of the terminal, defaulting to 80.
 func getTerminalWidth() int {
-	f, ok := stdout.(*os.File)
-	if !ok {
-		return 80
+	width, _ := terminalSize()
+	return width
+}
+
+// terminalSize returns the columns and rows of the terminal, defaulting to 80 by 24.
+func terminalSize() (width, height int) {
+	width, height = 80, 24
+	if f, ok := stdout.(*os.File); ok {
+		if w, h, err := term.GetSize(int(f.Fd())); err == nil {
+			if w > 0 {
+				width = w
+			}
+			if h > 0 {
+				height = h
+			}
+		}
 	}
-	w, _, err := term.GetSize(int(f.Fd()))
-	if err != nil || w <= 0 {
-		return 80
-	}
-	return w
+	return width, height
 }
 
 // ToString wraps text with the given ANSI color code. This function does NOT

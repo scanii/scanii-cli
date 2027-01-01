@@ -120,6 +120,7 @@ func setUp(ctx context.Context, name string) error {
 	terminal.Success(savedAs(name))
 	terminal.Print()
 	terminal.Print("Try it: ", terminal.Strong(CommandFor(name, "files process invoice.pdf")))
+	PrintSelectHint(name)
 	return nil
 }
 
@@ -183,12 +184,7 @@ func RegionNames() string {
 	return strings.Join(names, ", ")
 }
 
-func savedAs(name string) string {
-	if name == DefaultProfileName {
-		return "Saved as your default profile"
-	}
-	return fmt.Sprintf("Saved as the %s profile", terminal.Clean(name))
-}
+func savedAs(name string) string { return "Saved as " + Label(name) }
 
 // notSaved explains why the check of a new profile failed.
 func notSaved(err error) error {

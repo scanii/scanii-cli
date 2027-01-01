@@ -14,12 +14,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestChooseFlushesAndSelectsOnPTY(t *testing.T) {
+// openPTY returns the side of the keyboard and screen, and the side of sc.
+func openPTY(t *testing.T) (master, slave *os.File) {
+	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer master.Close()
+	t.Cleanup(func() { _ = master.Close() })
 
 	fd := int(master.Fd())
 	if err := unix.IoctlSetPointerInt(fd, unix.TIOCPTYGRANT, 0); err != nil {
@@ -35,14 +37,19 @@ func TestChooseFlushesAndSelectsOnPTY(t *testing.T) {
 		t.Fatal(errno)
 	}
 	slaveName := strings.TrimRight(string(name[:]), "\x00")
-	slave, err := os.OpenFile(slaveName, os.O_RDWR|syscall.O_NOCTTY, 0)
+	slave, err = os.OpenFile(slaveName, os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer slave.Close()
+	t.Cleanup(func() { _ = slave.Close() })
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 24, Col: 80}); err != nil {
 		t.Fatal(err)
 	}
+	return master, slave
+}
+
+func TestChooseFlushesAndSelectsOnPTY(t *testing.T) {
+	master, slave := openPTY(t)
 	if err := discardInput(slave); err != nil {
 		t.Fatalf("discardInput on PTY: %v", err)
 	}

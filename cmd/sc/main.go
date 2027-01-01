@@ -19,6 +19,7 @@ import (
 
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -42,6 +43,15 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+// usesProfile reports whether a command needs to know which profile to use. The
+// others work, and can fix it, when sc can't tell.
+func usesProfile(cmd *cobra.Command) bool {
+	for cmd.HasParent() && cmd.Parent().HasParent() {
+		cmd = cmd.Parent()
+	}
+	return !slices.Contains([]string{"profile", "server", "version", "help", "completion", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd}, cmd.Name())
 }
 
 // rootCommand builds sc with all its commands.
@@ -75,6 +85,11 @@ func rootCommand() *cobra.Command {
 
 			exitOnSignals(cmd.CommandPath() == "sc server")
 			profile.TidyAll(cmd.Context())
+			if usesProfile(cmd) && !cmd.Flags().Changed("profile") {
+				var err error
+				profileArg, err = profile.InUse()
+				return err
+			}
 			return nil
 		},
 	}
@@ -94,7 +109,7 @@ func rootCommand() *cobra.Command {
 	ctx := context.Background()
 
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
-	rootCmd.PersistentFlags().StringVarP(&profileArg, "profile", "p", "default", "profile to use")
+	rootCmd.PersistentFlags().StringVarP(&profileArg, "profile", "p", "", "profile to use instead of your default one")
 	rootCmd.PersistentFlags().BoolVarP(&asJSON, terminal.JSONFlag, terminal.JSONShorthand, false, "print the result as JSON, for scripts")
 	// what cobra prints itself, such as help
 	rootCmd.SetOut(terminal.Out())

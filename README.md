@@ -72,7 +72,7 @@ sc profile create
 ```
 
 It asks for the key, with a dot in place of each character of the secret, and for the region from a list
-(arrow keys to move, Enter to pick), and checks that they work before saving them:
+(arrow keys to move, Enter to pick, Esc to cancel), and checks that they work before saving them:
 
 ```
 sc: Let's set up your API key
@@ -111,15 +111,41 @@ sc profile list
 
 ```
 Profiles
-  Name      Region                         API key
-  ──────────────────────────────────────────────────────
-  default   us1, Virginia, United States   7c1e…d264
-  proxy     scanii.example.com             sck_Exam…x9Tz
-  staging   localhost:4000                 key
+    Name      Region                         API key
+  ────────────────────────────────────────────────────────
+  * default   us1, Virginia, United States   7c1e…d264
+    proxy     scanii.example.com             sck_Exam…x9Tz
+    staging   localhost:4000                 key
 
 default is used unless you add -p NAME, as in sc -p proxy ping.
 To see a full key, run sc profile list NAME.
 ```
+
+The `*` marks your default profile, the one that commands use without `-p`. To pick another one, with the arrow keys:
+
+```shell
+sc profile select
+```
+
+```
+Which profile should be your default?
+   default  us1                 API key 7c1e…d264
+   proxy    scanii.example.com  API key sck_Exam…x9Tz
+ > staging  localhost:4000      API key key
+
+Use up/down arrows to select, Enter to pick, Esc to cancel
+```
+
+```
+✔ staging is now your default profile
+```
+
+From then on, every command uses `staging`, in every terminal, until you pick another one. Esc or Ctrl+C leaves everything as it was. In a script, add the name: `sc profile select staging`.
+
+- `-p NAME` still uses another profile for one command: `sc -p default ping`.
+- Until you pick one, the profile named `default` is used. `sc profile create` without a name saves that one, even when you picked another.
+- Deleting the profile you picked goes back to `default`, and `sc` says so.
+- If the profile you picked isn't there for another reason, such as `sc logout`, `sc` stops and says so. It never uses another profile instead, because that could send files to the wrong account.
 
 `sc profile list NAME` shows one profile with its endpoint. It shows the API key but never the secret, which is only in the profile file.
 
@@ -143,6 +169,7 @@ If it doesn't open, open this link on this device:
   Region:         us1, Virginia, United States
 ```
 
+- `sc login` and `sc logout` are about your default profile. Add `-p NAME` for another one, and [`sc profile select NAME`](#1-configure-a-profile) to use it from then on. After signing in to another profile, `sc login` shows both commands.
 - The browser has to be on this computer. In a container, over SSH or in a script, use an API key.
 - When you're signed in, you can scan files and get the results of your own scans. Other commands, such as `sc account` and `sc auth-token`, need an API key, which can be in another profile: `sc -p NAME auth-token create`.
 - A sign-in ends after 30 days, or after 7 days without use. `sc logout` ends it right away, and so does the "Sign out" button in User Settings on the site.
@@ -166,7 +193,7 @@ sc: api-us1.scanii.com, API key mykey
 Error: Scanii didn't accept this API key. Check the key and secret, then run sc profile create to save them again.
 ```
 
-Use a non-default profile with the `-p` flag:
+Use another profile than your default one with the `-p` flag:
 
 ```shell
 sc -p staging ping
@@ -950,9 +977,10 @@ The `error` next to `files` says what stopped a run that has something to show f
 | `sc logout` | `name`, `signed_out`: the email address, or `null` when nobody was signed in, `ended`: `false` when Scanii couldn't be told yet |
 | `sc ping` | `endpoint`, `region`, `api_key`, `signed_in`, `duration_ms` |
 | `sc account` | `endpoint`, `region`, `name`, `created_at`, `credits`: `left`, `total`, `keys`: a list of `api_key`, `active`, `last_used_at`, `detects`, `users`: a list of `email`, `last_sign_in_at` |
-| `sc profile list` | `profiles`: a list of `name`, `endpoint`, `region`, `api_key`, `signed_in`, `created_at` |
+| `sc profile list` | `profiles`: a list of `name`, `default`: whether commands use it without `-p`, `endpoint`, `region`, `api_key`, `signed_in`, `created_at` |
 | `sc profile create` | `name`, `endpoint`, `region`, `api_key`, `checked`. Needs `--endpoint` and `--credentials`. `checked` is `false`: the key is saved without trying it |
-| `sc profile delete` | `name`, `deleted` |
+| `sc profile select` | The same fields as one entry of `sc profile list`. Needs the name of the profile |
+| `sc profile delete` | `name`, `deleted`, `default_profile`: the name of your default profile from now on, or `null` when `sc` can't tell |
 | `sc version` | `version`, `built_at`, `go`, `os`, `arch` |
 
 With `--perf`, the `sc files` commands add `performance`: `requests`, `reused_connections`, `request_id` when there was only one request, and the mean `dns_ms`, `connect_ms`, `tls_ms`, `request_transfer_ms`, `server_processing_ms`, `response_transfer_ms` and `total_ms`. A phase that didn't happen is `null`.
@@ -972,14 +1000,15 @@ The text is meant for people and can change in any release, so don't parse it: u
 | Flag | Description |
 |------|-------------|
 | `-v, --verbose` | Enable debug logging |
-| `-p, --profile NAME` | Use a named profile (default: `default`) |
+| `-p, --profile NAME` | Use this profile instead of [your default one](#1-configure-a-profile) |
 | `-j, --json` | Print the result as [JSON](#json-output), for scripts |
 
 ## All commands
 
 | Command | Description |
 |---------|-------------|
-| `sc profile create [name]` | Create or update a profile |
+| `sc profile create [name]` | Create or update a profile, the one named `default` without a name |
+| `sc profile select [name]` | Pick your default profile |
 | `sc profile list [name]` | List profiles or show details of one |
 | `sc profile delete <name>` | Delete a profile |
 | `sc login` | Sign in with the browser, without an API key |

@@ -23,13 +23,19 @@ func TestShortKey(t *testing.T) {
 }
 
 func TestCompareNames(t *testing.T) {
-	var got []string
-	list := []named{{name: "local-2"}, {name: "proxy"}, {name: "ap1"}, {name: "default"}, {name: "local"}}
-	slices.SortFunc(list, compareNames)
-	for _, p := range list {
-		got = append(got, p.name)
-	}
-	if want := []string{"default", "ap1", "local", "local-2", "proxy"}; !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
+	for first, want := range map[string][]string{
+		"default": {"default", "ap1", "local", "local-2", "proxy"},
+		"local":   {"local", "ap1", "default", "local-2", "proxy"},
+		"":        {"ap1", "default", "local", "local-2", "proxy"},
+	} {
+		var got []string
+		list := []named{{name: "local-2"}, {name: "proxy"}, {name: "ap1"}, {name: "default"}, {name: "local"}}
+		slices.SortFunc(list, func(a, b named) int { return compareNames(first, a, b) })
+		for _, p := range list {
+			got = append(got, p.name)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q first: got %q, want %q", first, got, want)
+		}
 	}
 }

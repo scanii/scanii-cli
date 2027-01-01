@@ -14,12 +14,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestChooseIgnoresDelayedEnterOnPTY(t *testing.T) {
+// openPTY returns the side of the keyboard and screen, and the side of sc.
+func openPTY(t *testing.T) (ptmx, slave *os.File) {
+	t.Helper()
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
 		t.Skipf("no pseudo terminals here: %s", err)
 	}
-	defer ptmx.Close()
+	t.Cleanup(func() { _ = ptmx.Close() })
 
 	fd := int(ptmx.Fd())
 	if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
@@ -32,12 +34,16 @@ func TestChooseIgnoresDelayedEnterOnPTY(t *testing.T) {
 	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Row: 24, Col: 80}); err != nil {
 		t.Fatal(err)
 	}
-	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|syscall.O_NOCTTY, 0)
+	slave, err = os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer slave.Close()
+	t.Cleanup(func() { _ = slave.Close() })
+	return ptmx, slave
+}
 
+func TestChooseIgnoresDelayedEnterOnPTY(t *testing.T) {
+	ptmx, slave := openPTY(t)
 	oldStdin, oldStdout := stdin, stdout
 	stdin, stdout = slave, slave
 	defer func() {

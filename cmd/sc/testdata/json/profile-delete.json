@@ -1,4 +1,5 @@
 {
   "name": "staging",
-  "deleted": true
+  "deleted": true,
+  "default_profile": "default"
 }

@@ -13,57 +13,81 @@ type named struct {
 	*Profile
 }
 
-// compareNames puts the default profile first, and the others by name.
-func compareNames(a, b named) int {
+// uses is what the profile gets in with, as the list of them shows it.
+func (p named) uses() string {
+	if p.SignIn != nil {
+		uses := terminal.Clean(p.SignIn.Email + " on " + p.SignIn.AccountName)
+		if p.SignIn.Ended() {
+			uses += " (sign-in has ended)"
+		}
+		return uses
+	}
+	return terminal.Clean("API key " + shortKey(p.APIKey()))
+}
+
+// compareNames puts the first profile first, and the others by name.
+func compareNames(first string, a, b named) int {
 	switch {
 	case a.name == b.name:
 		return 0
-	case a.name == DefaultProfileName:
+	case a.name == first:
 		return -1
-	case b.name == DefaultProfileName:
+	case b.name == first:
 		return 1
 	default:
 		return strings.Compare(a.name, b.name)
 	}
 }
 
-// printList shows at least one profile, sorted by compareNames.
-func printList(saved []named) {
+// printList shows at least one profile, as readAll returns them.
+func printList(saved []named, failed []unreadable) {
+	current, currentErr := InUse()
 	shortened, signedIn := false, false
-	var withKey []int
+	for _, p := range saved {
+		shortened = shortened || shortKey(p.APIKey()) != p.APIKey()
+		signedIn = signedIn || p.SignIn != nil
+	}
 	rows := make([][]string, len(saved))
 	for i, p := range saved {
-		key := shortKey(p.APIKey())
-		shortened = shortened || key != p.APIKey()
-		uses := key
-		if p.SignIn != nil {
-			signedIn, uses = true, p.SignIn.Email+" on "+p.SignIn.AccountName
-			if p.SignIn.Ended() {
-				uses += " (sign-in has ended)"
-			}
-		} else {
-			withKey = append(withKey, i)
+		mark, uses := "  ", p.uses()
+		if currentErr == nil && p.name == current {
+			mark = "* "
 		}
-		rows[i] = []string{terminal.Clean(p.name), p.RegionAndPlace(), terminal.Clean(uses)}
+		if !signedIn {
+			uses = terminal.Clean(shortKey(p.APIKey()))
+		}
+		rows[i] = []string{mark + terminal.Clean(p.name), p.RegionAndPlace(), uses}
 	}
 	column := "API key"
 	if signedIn {
 		column = "Uses"
-		for _, i := range withKey {
-			rows[i][2] = "API key " + rows[i][2]
-		}
 	}
 	terminal.Print(terminal.Strong("Profiles"))
-	terminal.RuledTable("  ", []string{"Name", "Region", column}, rows)
+	terminal.RuledTable("  ", []string{"  Name", "Region", column}, rows)
 
-	other := slices.IndexFunc(saved, func(p named) bool { return p.name != DefaultProfileName })
-	explain := saved[0].name == DefaultProfileName && other >= 0
-	if explain || shortened {
+	is := func(name string) bool { return name == current }
+	pick := []string{" To pick one, run ", terminal.Strong("sc profile select"), "."}
+	var last []string
+	switch {
+	case currentErr != nil:
+		last = append([]string{"sc can't tell which profile is your default."}, pick...)
+	case slices.ContainsFunc(saved, func(p named) bool { return is(p.name) }):
+		if len(saved) > 1 { // the one in use is the first
+			last = []string{terminal.Strong(terminal.Clean(current)), " is used unless you add ", terminal.Strong("-p NAME"), ", as in ",
+				terminal.Strong(CommandFor(saved[1].name, "ping")), "."}
+		}
+	case slices.ContainsFunc(failed, func(u unreadable) bool { return is(u.name) }):
+		// the warning about it says enough
+	case current == DefaultProfileName:
+		last = append([]string{"You have no default profile yet."}, pick...)
+	default:
+		last = []string{"Your default profile (", terminal.Clean(current), ") isn't there. To pick another one, run ", terminal.Strong("sc profile select"), "."}
+	}
+	if last != nil || shortened {
 		terminal.Print()
 	}
-	if explain {
-		terminal.Print(terminal.Strong(DefaultProfileName), " is used unless you add ", terminal.Strong("-p NAME"), ", as in ",
-			terminal.Strong(CommandFor(saved[other].name, "ping")), ".")
+	if last != nil {
+		terminal.Print(last...)
 	}
 	if shortened {
 		terminal.Print("To see a full key, run ", terminal.Strong("sc profile list NAME"), ".")

@@ -6,9 +6,12 @@
 
 - `sc login` signs in with the browser, without an API key, and `sc logout` signs out. The sign-in is kept in the password store of the computer, or in the profile file on a Linux computer without one or with `--use-file`. A sign-in can scan files and get the results of its own scans; other commands say that they need a key (#139).
 - JSON output has `signed_in` next to `api_key` in `sc ping` and `sc profile list`. One of them is `null`: for a profile that is signed in, that is `api_key`, which was never `null` before (#139).
+- `sc profile select` picks your default profile with the arrow keys, and `sc profile select NAME` does it in a script. Commands without `-p` then use that one, and until you pick one they use the profile named `default`, as before. If the one you picked is missing, `sc` stops instead of using another. After signing in to another profile, `sc login` shows how to scan with it and how to make it the default (#136).
+- `sc profile list` marks your default profile with a `*`. In JSON, each profile has `default`, and `sc profile delete` has `default_profile` (#136).
 
 ### Changed
 
+- Esc leaves the region question, as Ctrl+C does (#136).
 - Profile files are replaced in one step, so that a run that is stopped can't leave half a file, and new installs create their folder for you only (#139).
 
 ## [1.16.1] — 2027-01-01

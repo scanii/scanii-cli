@@ -1,0 +1,9 @@
+{
+  "name": "staging",
+  "default": true,
+  "endpoint": "api-us1.scanii.com",
+  "region": "us1",
+  "api_key": "mykey",
+  "signed_in": null,
+  "created_at": "DATE"
+}
