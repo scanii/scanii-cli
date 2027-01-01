@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `sc login` signs in with the browser, without an API key, and `sc logout` signs out. The sign-in is kept in the password store of the computer, or in the profile file on a Linux computer without one or with `--use-file`. A sign-in can scan files and get the results of its own scans; other commands say that they need a key (#139).
+- JSON output has `signed_in` next to `api_key` in `sc ping` and `sc profile list`. One of them is `null`: for a profile that is signed in, that is `api_key`, which was never `null` before (#139).
+
+### Changed
+
+- Profile files are replaced in one step, so that a run that is stopped can't leave half a file, and new installs create their folder for you only (#139).
+
 ## [1.16.1] — 2027-01-01
 
 ### Changed

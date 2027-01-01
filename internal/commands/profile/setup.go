@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
+	"github.com/uvasoftware/scanii-cli/internal/hosts"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
@@ -43,6 +45,9 @@ func (c *Profile) Region() string {
 }
 
 func (c *Profile) regionName() string {
+	if c.SignIn != nil {
+		return c.SignIn.Region
+	}
 	for _, r := range regions {
 		if r.endpoint == c.Endpoint && r.name != localRegion {
 			return r.name
@@ -51,11 +56,11 @@ func (c *Profile) regionName() string {
 	return ""
 }
 
-// regionAndPlace is the profile's region as the list in setup shows it, or its
+// RegionAndPlace is the profile's region as the list in setup shows it, or its
 // endpoint when that is not one of Scanii's.
-func (c *Profile) regionAndPlace() string {
+func (c *Profile) RegionAndPlace() string {
 	for _, r := range regions {
-		if r.endpoint == c.Endpoint && r.name != localRegion {
+		if r.name == c.regionName() {
 			return r.name + ", " + r.place
 		}
 	}
@@ -78,7 +83,7 @@ func (c *Profile) Place() PlaceJSON {
 func setUp(ctx context.Context, name string) error {
 	if !terminal.CanAsk() {
 		return terminal.NewMessage("this asks questions, and there's no terminal to ask them in. To save a key without questions, run:").
-			Line(2, terminal.Command(createHint(name, "--endpoint api-us1.scanii.com --credentials KEY:SECRET")))
+			Line(2, terminal.Command(CreateWithKeyHint(name)))
 	}
 	config := &Profile{}
 
@@ -96,14 +101,7 @@ func setUp(ctx context.Context, name string) error {
 	}
 
 	terminal.Print()
-	choices := make([]terminal.Choice, len(regions))
-	for i, r := range regions {
-		choices[i] = terminal.Choice{Row: fmt.Sprintf("%-5s  %s", r.name, r.place), Answer: r.name + ", " + r.place}
-		if r.name == localRegion {
-			choices[i].Answer = "local, this computer"
-		}
-	}
-	picked, err := terminal.Choose("Which region should process your files?", choices)
+	picked, err := terminal.Choose(regionQuestion, regionChoices(regions))
 	if err != nil {
 		return canceled(name)
 	}
@@ -123,6 +121,66 @@ func setUp(ctx context.Context, name string) error {
 	terminal.Print()
 	terminal.Print("Try it: ", terminal.Strong(CommandFor(name, "files process invoice.pdf")))
 	return nil
+}
+
+const regionQuestion = "Which region should process your files?"
+
+func regionChoices(regions []region) []terminal.Choice {
+	choices := make([]terminal.Choice, len(regions))
+	for i, r := range regions {
+		choices[i] = terminal.Choice{Row: fmt.Sprintf("%-5s  %s", r.name, r.place), Answer: r.name + ", " + r.place}
+		if r.name == localRegion {
+			choices[i].Answer = "local, this computer"
+		}
+	}
+	return choices
+}
+
+// signInRegions are the ones that take a sign-in, which the emulator doesn't.
+func signInRegions() []region {
+	return slices.DeleteFunc(slices.Clone(regions), func(r region) bool { return !slices.Contains(hosts.Regions, r.name) })
+}
+
+// ChooseRegion asks which region a sign-in uses, starting on the last one if any.
+func ChooseRegion(last string) (string, error) {
+	regions := signInRegions()
+	i := slices.IndexFunc(regions, func(r region) bool { return r.name == last })
+	choose := terminal.Choose
+	if i >= 0 {
+		choose = func(question string, choices []terminal.Choice) (int, error) {
+			return terminal.ChooseAgain(question, choices, i)
+		}
+	}
+	picked, err := choose(regionQuestion, regionChoices(regions))
+	if err != nil {
+		return "", err
+	}
+	return regions[picked].name, nil
+}
+
+// LastRegion is the region the profile uses, or empty.
+func (c *Profile) LastRegion() string { return c.regionName() }
+
+// AnotherRegion is one to name as an example of changing to it.
+func AnotherRegion(region string) string {
+	if regions := signInRegions(); regions[0].name == region {
+		return regions[1].name
+	}
+	return signInRegions()[0].name
+}
+
+// IsRegion reports whether a sign-in can use the region of that name.
+func IsRegion(name string) bool {
+	return slices.ContainsFunc(signInRegions(), func(r region) bool { return r.name == name })
+}
+
+// RegionNames lists the regions a sign-in can use.
+func RegionNames() string {
+	var names []string
+	for _, r := range signInRegions() {
+		names = append(names, r.name)
+	}
+	return strings.Join(names, ", ")
 }
 
 func savedAs(name string) string {
@@ -171,12 +229,32 @@ func (c *Profile) Ping(ctx context.Context, name string) (time.Duration, error) 
 	return time.Since(start), CheckStatus(&result.Response, http.StatusOK, name)
 }
 
+// SignInRefused explains the answers that only a sign-in gets, or returns nil.
+func SignInRefused(resp *client.Response, profileName string) error {
+	if resp.SignedInTo == "" {
+		return nil
+	}
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized, resp.Code == "signed_out":
+		return resp.Explain(signInEnded(profileName), "")
+	case resp.Code == "mfa_required":
+		return resp.Explain(terminal.NewMessage(resp.SignedInTo, " requires two-factor authentication.").
+			Line(0, "Set it up in User Settings on ", hosts.Portal, ", then run ", terminal.Command(LoginHint(profileName)), " again."), "")
+	}
+	return nil
+}
+
 // BillingHint is what to do about an account without credits.
 const BillingHint = "An account owner can change the plan in Billing on https://www.scanii.com."
 
 // CheckStatus turns an answer with any status but want into an error that says
 // what to do about it.
 func CheckStatus(resp *client.Response, want int, profileName string) error {
+	if resp.StatusCode != want {
+		if err := SignInRefused(resp, profileName); err != nil {
+			return err
+		}
+	}
 	switch {
 	case resp.StatusCode == want:
 		return nil

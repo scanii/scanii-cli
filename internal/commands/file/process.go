@@ -257,7 +257,7 @@ func process(ctx context.Context, opts scanOptions) error {
 	if err != nil {
 		return err
 	}
-	terminal.AccountHeader(p.Endpoint, p.APIKey())
+	p.ShowHeader()
 
 	opts.everyFile = terminal.IsJSON()
 	report, err := scan(ctx, p, opts)
@@ -881,7 +881,7 @@ func scan(ctx context.Context, p *profile.Profile, opts scanOptions) (*scanRepor
 
 	svc, err := newService(p, opts.concurrency)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create service: %w", err)
+		return nil, err
 	}
 
 	// results arrive from one goroutine per in-flight file

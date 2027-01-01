@@ -14,7 +14,7 @@ var helpGroups = []struct {
 	title    string
 	commands []string
 }{
-	{"Set up", []string{"profile", "ping", "account"}},
+	{"Set up", []string{"login", "logout", "profile", "ping", "account"}},
 	{"Scan", []string{"files process", "files async", "files fetch", "files retrieve"}},
 	{"Build and test", []string{"server", "auth-token"}},
 }

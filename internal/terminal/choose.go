@@ -34,6 +34,15 @@ func CanAsk() bool {
 // Choose shows a list, lets the arrow keys move over it, and returns the index of
 // the choice that Enter picked. Call it only when CanAsk.
 func Choose(question string, choices []Choice) (int, error) {
+	return chooseFrom(question, choices, nil)
+}
+
+// ChooseAgain is Choose with the last answer picked already, for Enter to repeat.
+func ChooseAgain(question string, choices []Choice, last int) (int, error) {
+	return chooseFrom(question, choices, &last)
+}
+
+func chooseFrom(question string, choices []Choice, last *int) (int, error) {
 	in, ok := stdin.(*os.File)
 	if !ok {
 		return 0, errCanceled
@@ -47,10 +56,10 @@ func Choose(question string, choices []Choice) (int, error) {
 		return 0, err
 	}
 	defer restore()
-	return choose(in, stdout, getTerminalWidth(), question, choices)
+	return choose(in, stdout, getTerminalWidth(), question, choices, last)
 }
 
-func choose(in io.Reader, out io.Writer, width int, question string, choices []Choice) (int, error) {
+func choose(in io.Reader, out io.Writer, width int, question string, choices []Choice, last *int) (int, error) {
 	// a line that wraps would throw off the count of lines to draw over
 	fit := func(s string) string {
 		if utf8.RuneCountInString(s) < width {
@@ -77,7 +86,10 @@ func choose(in io.Reader, out io.Writer, width int, question string, choices []C
 	erase := func() { _, _ = fmt.Fprintf(out, "\r\033[%dA\033[J", height) }
 
 	current := 0
-	moved := false
+	moved := last != nil
+	if last != nil {
+		current = *last
+	}
 	draw(current)
 	keys := bufio.NewReader(in)
 	for {

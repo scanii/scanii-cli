@@ -21,11 +21,11 @@ func deleteCommand(ctx context.Context, profileName *string, perf *bool) *cobra.
 		Args:       cli.OneArg("result", "RESULT_ID"),
 		ArgAliases: []string{"id"},
 		RunE: func(_ *cobra.Command, args []string) error {
-			profile, err := profile2.Load(*profileName)
+			profile, err := profile2.LoadWithKey(*profileName, "files delete "+args[0])
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(profile.Endpoint, profile.APIKey())
+			profile.ShowHeader()
 			c, err := profile.Client()
 			if err != nil {
 				return err
@@ -78,11 +78,11 @@ func deleteTraceCommand(ctx context.Context, profileName *string, perf *bool) *c
 		Short: "Delete the processing trace for a file",
 		Args:  cli.OneArg("result", "RESULT_ID"),
 		RunE: func(_ *cobra.Command, args []string) error {
-			profile, err := profile2.Load(*profileName)
+			profile, err := profile2.LoadWithKey(*profileName, "files delete-trace "+args[0])
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(profile.Endpoint, profile.APIKey())
+			profile.ShowHeader()
 			c, err := profile.Client()
 			if err != nil {
 				return err

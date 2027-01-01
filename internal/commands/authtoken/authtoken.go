@@ -23,11 +23,11 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 		Use:   "create",
 		Short: "Create a new authentication token",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			config, err := profile.Load(*profileName)
+			config, err := profile.LoadWithKey(*profileName, "auth-token create")
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(config.Endpoint, config.APIKey())
+			config.ShowHeader()
 			c, err := config.Client()
 			if err != nil {
 				return err
@@ -55,11 +55,11 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 		ArgAliases: []string{"id"},
 		Short:      "Retrieve an existing authentication token",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			config, err := profile.Load(*profileName)
+			config, err := profile.LoadWithKey(*profileName, "auth-token retrieve "+args[0])
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(config.Endpoint, config.APIKey())
+			config.ShowHeader()
 			c, err := config.Client()
 			if err != nil {
 				return err
@@ -83,11 +83,11 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 		Args:       cli.OneArg("token", "TOKEN_ID"),
 		ArgAliases: []string{"id"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			config, err := profile.Load(*profileName)
+			config, err := profile.LoadWithKey(*profileName, "auth-token delete "+args[0])
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(config.Endpoint, config.APIKey())
+			config.ShowHeader()
 			c, err := config.Client()
 			if err != nil {
 				return err

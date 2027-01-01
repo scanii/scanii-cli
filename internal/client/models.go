@@ -55,6 +55,7 @@ type ProcessingPendingResponse struct {
 // ErrorResponse defines an API error.
 type ErrorResponse struct {
 	Error    *string            `json:"error,omitempty"`
+	Code     string             `json:"code,omitempty"`
 	ID       *string            `json:"id,omitempty"`
 	Metadata *map[string]string `json:"metadata,omitempty"`
 }

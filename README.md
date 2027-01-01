@@ -125,6 +125,30 @@ To see a full key, run sc profile list NAME.
 
 `sc` always uses HTTPS, except when the endpoint is this computer: `localhost`, `127.0.0.1` or `[::1]`, with any port.
 
+### Sign in without an API key
+
+Members of a Scanii account can sign in with their browser instead of saving a key:
+
+```shell
+sc login
+```
+
+```
+Opening your browser to sign in.
+If it doesn't open, open this link on this device:
+  https://www.scanii.com/device/login?...
+
+✔ Signed in as Bob Smith (bob@example.com)
+  Account:        Acme Inc
+  Region:         us1, Virginia, United States
+```
+
+- The browser has to be on this computer. In a container, over SSH or in a script, use an API key.
+- When you're signed in, you can scan files and get the results of your own scans. Other commands, such as `sc account` and `sc auth-token`, need an API key, which can be in another profile: `sc -p NAME auth-token create`.
+- A sign-in ends after 30 days, or after 7 days without use. `sc logout` ends it right away, and so does the "Sign out" button in User Settings on the site.
+- With several accounts, the page in the browser asks which one, or pass its ID with `--account`. `--region us1` skips the question about the region, and so does signing in to the same account as last time in a terminal: `sc` uses the same region again and says so.
+- The sign-in is kept in the password store of the computer: Keychain on macOS, Credential Manager on Windows, and the Secret Service (GNOME Keyring, KWallet) on Linux. A Linux computer without one keeps it in the profile file, which only you can read, and `sc` says so. If there is a store and it is locked, `sc login` stops and says so. `--use-file` asks for the file.
+
 ### 2. Test connectivity
 
 ```shell
@@ -869,7 +893,7 @@ sc files process uploads --json
 - Exit codes are the same as with text, so findings still exit 0. Look at `result`.
 - Dates are RFC 3339 in UTC, to the second except in a trace. Sizes are in bytes, and names that end in `_ms` are in milliseconds.
 - `region` is `null` when the endpoint isn't one of Scanii's, as with the emulator.
-- The secret of an API key is never printed.
+- The secret of an API key is never printed, and neither is the token of a sign-in.
 - Fields can be added in any release. Changing or removing one takes a new major version, so ignore the fields you don't know. The text of a `message` can change.
 
 ### What came of a file
@@ -922,9 +946,11 @@ The `error` next to `files` says what stopped a run that has something to show f
 | `sc files trace` | `endpoint`, `region`, `id`, `events`: a list of `timestamp`, `message` |
 | `sc files delete`, `delete-trace`, `sc auth-token delete` | `endpoint`, `region`, `id`, `deleted` |
 | `sc auth-token create`, `retrieve` | `endpoint`, `region`, `id`, `created_at`, `expires_at`. The `id` is the token itself, so keep it out of logs |
-| `sc ping` | `endpoint`, `region`, `api_key`, `duration_ms` |
+| `sc login` | `name`, `endpoint`, `region`, `signed_in`, `stored_in`: `password_store` or `file`. Needs `--region` |
+| `sc logout` | `name`, `signed_out`: the email address, or `null` when nobody was signed in, `ended`: `false` when Scanii couldn't be told yet |
+| `sc ping` | `endpoint`, `region`, `api_key`, `signed_in`, `duration_ms` |
 | `sc account` | `endpoint`, `region`, `name`, `created_at`, `credits`: `left`, `total`, `keys`: a list of `api_key`, `active`, `last_used_at`, `detects`, `users`: a list of `email`, `last_sign_in_at` |
-| `sc profile list` | `profiles`: a list of `name`, `endpoint`, `region`, `api_key`, `created_at` |
+| `sc profile list` | `profiles`: a list of `name`, `endpoint`, `region`, `api_key`, `signed_in`, `created_at` |
 | `sc profile create` | `name`, `endpoint`, `region`, `api_key`, `checked`. Needs `--endpoint` and `--credentials`. `checked` is `false`: the key is saved without trying it |
 | `sc profile delete` | `name`, `deleted` |
 | `sc version` | `version`, `built_at`, `go`, `os`, `arch` |
@@ -932,6 +958,8 @@ The `error` next to `files` says what stopped a run that has something to show f
 With `--perf`, the `sc files` commands add `performance`: `requests`, `reused_connections`, `request_id` when there was only one request, and the mean `dns_ms`, `connect_ms`, `tls_ms`, `request_transfer_ms`, `server_processing_ms`, `response_transfer_ms` and `total_ms`. A phase that didn't happen is `null`.
 
 `sc server`, `sc completion` and help have no result to print, so they fail with an error when used with the flag.
+
+A profile has either a key or a sign-in: `api_key` is `null` for one that is signed in, and `signed_in` is `null` for one with a key. `signed_in` has `email`, `name`, `account_id`, `account_name`, `expires_at` and `ended`, which is `true` once `sc` knows that the sign-in is over.
 
 ## Colors and scripts
 
@@ -954,6 +982,8 @@ The text is meant for people and can change in any release, so don't parse it: u
 | `sc profile create [name]` | Create or update a profile |
 | `sc profile list [name]` | List profiles or show details of one |
 | `sc profile delete <name>` | Delete a profile |
+| `sc login` | Sign in with the browser, without an API key |
+| `sc logout` | Sign out |
 | `sc ping` | Test API connectivity |
 | `sc account` | Show account information |
 | `sc files process <path...>` | Synchronous file/directory scan |

@@ -160,6 +160,9 @@ func retrieveHint(profileName, id string) string {
 // statusError explains an answer with an unexpected status, and says what to do
 // about a refused key or an account without credits.
 func statusError(resp *client.Response, profileName string) error {
+	if err := profile.SignInRefused(resp, profileName); err != nil {
+		return err
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.OutOfCredits() {
 		return profile.CheckStatus(resp, http.StatusOK, profileName)
 	}

@@ -5,9 +5,14 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
+
+// holdLimit is how long a signal waits for sc to save what only it knows.
+const holdLimit = 10 * time.Second
 
 // exitOnSignals ends sc on a signal and cleans up after it. Only a command that
 // runs until it is stopped, as the server does, has nothing left undone then.
@@ -21,6 +26,7 @@ func exitOnSignals(untilStopped bool) {
 	signal.Notify(c, signals...)
 	go func() {
 		sig := <-c
+		cli.WaitForHold(holdLimit, func() { terminal.Say("Saving your sign-in first, one moment.") })
 		terminal.RestoreForExit()
 		fmt.Fprintf(os.Stderr, "Stopped by %s.\n", signalName(sig))
 		switch {

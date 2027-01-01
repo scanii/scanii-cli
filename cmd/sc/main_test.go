@@ -25,6 +25,7 @@ const runMainEnv = "SC_TEST_RUN_MAIN"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(runMainEnv) != "" {
+		useTestSignIns()
 		main()
 		return
 	}

@@ -23,6 +23,8 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 	editors    []RequestEditorFn
+	signedInTo string
+	answered   func(*Response)
 }
 
 // New creates a new Client with the given base URL and options.
@@ -39,6 +41,9 @@ func New(baseURL string, opts ...ClientOption) (*Client, error) {
 	hc := *c.httpClient // the caller's own client keeps its policy
 	if hc.CheckRedirect == nil {
 		hc.CheckRedirect = readsOnly
+	}
+	if c.signedInTo != "" {
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	c.httpClient = &hc
 	return c, nil
@@ -60,6 +65,16 @@ func WithRequestEditorFn(fn RequestEditorFn) ClientOption {
 	}
 }
 
+// WithSignIn is for requests with the token of a sign-in to an account, which
+// only ever goes to the address the client was made for. Each answer goes to
+// answered, from any goroutine.
+func WithSignIn(account string, answered func(*Response)) ClientOption {
+	return func(c *Client) error {
+		c.signedInTo, c.answered = account, answered
+		return nil
+	}
+}
+
 // RequestIDHeader carries the API's identifier for a single request, which is
 // what support needs to look one up on the server side.
 const RequestIDHeader = "X-Scanii-Request-Id"
@@ -74,6 +89,11 @@ type Response struct {
 	// Reason is why the API refused the request, in its own words, or empty when
 	// it did not say.
 	Reason string
+	// Code is why the API refused a sign-in, for programs.
+	Code string
+	// SignedInTo is the account of the sign-in the request was made with, or empty
+	// for one with an API key.
+	SignedInTo string
 }
 
 // OutOfCredits reports whether the API refused the request because the account
@@ -81,6 +101,13 @@ type Response struct {
 // tells them apart.
 func (r *Response) OutOfCredits() bool {
 	return r.StatusCode == http.StatusForbidden && strings.Contains(strings.ToLower(r.Reason), "out of credits")
+}
+
+// SignInEnded reports whether the API said that the sign-in is over. No other
+// refusal means that, and neither does an answer from something in between.
+func (r *Response) SignInEnded() bool {
+	return r.SignedInTo != "" && (r.StatusCode == http.StatusUnauthorized && (r.Code == "unknown_token" || r.Code == "invalid_token") ||
+		r.StatusCode == http.StatusForbidden && r.Code == "signed_out")
 }
 
 // RequestID returns the API's identifier for the request, or an empty string if
@@ -230,15 +257,21 @@ func (c *Client) do(ctx context.Context, method, path, contentType string, body 
 
 	data, readErr := io.ReadAll(resp.Body)
 	t.bodyRead()
-	r := &Response{StatusCode: resp.StatusCode, Header: resp.Header, Timings: t.result()}
+	r := &Response{StatusCode: resp.StatusCode, Header: resp.Header, Timings: t.result(), SignedInTo: c.signedInTo}
 	if readErr != nil {
 		return r, nil, fmt.Errorf("reading response body: %w", readErr)
 	}
 	if r.StatusCode >= http.StatusBadRequest {
 		var er ErrorResponse
-		if json.Unmarshal(data, &er) == nil && er.Error != nil {
-			r.Reason = *er.Error
+		if json.Unmarshal(data, &er) == nil {
+			r.Code = er.Code
+			if er.Error != nil {
+				r.Reason = *er.Error
+			}
 		}
+	}
+	if c.answered != nil {
+		c.answered(r)
 	}
 	return r, data, nil
 }

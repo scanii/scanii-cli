@@ -10,6 +10,7 @@ import (
 	"github.com/uvasoftware/scanii-cli/internal/cli"
 	"github.com/uvasoftware/scanii-cli/internal/client"
 	profile2 "github.com/uvasoftware/scanii-cli/internal/commands/profile"
+	"github.com/uvasoftware/scanii-cli/internal/hosts"
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
@@ -27,7 +28,7 @@ func retrieveCommand(ctx context.Context, profileName *string, perf *bool) *cobr
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(profile.Endpoint, profile.APIKey())
+			profile.ShowHeader()
 			c, err := profile.Client()
 			if err != nil {
 				return err
@@ -118,6 +119,10 @@ func callFileRetrieve(ctx context.Context, c *client.Client, id string, wait int
 		// a refused key will not be accepted on the next poll either
 		case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, wait <= 0 && !notFound:
 			return nil, statusError(&resp.Response, profileName)
+		case wait <= 0 && resp.SignedInTo != "":
+			return nil, resp.Explain(terminal.NewMessage("none of your scans has this ID. When you're signed in, sc only finds scans you ran.").
+				Line(0, "If you just sent it, the result may not be ready. Wait for it with ", terminal.Command("--wait 30"), ".").
+				Line(0, "To see everyone's scans, open Content ID on ", hosts.Portal, "."), "")
 		case wait <= 0:
 			return nil, resp.Explain(terminal.NewMessage("there's no result for this ID yet. If you just sent the file, wait for it with:").
 				Line(2, terminal.Command(waitHint(profileName, id))).

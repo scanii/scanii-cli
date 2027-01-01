@@ -2,5 +2,6 @@
   "endpoint": "ENDPOINT",
   "region": null,
   "api_key": "key",
+  "signed_in": null,
   "duration_ms": "TIME"
 }

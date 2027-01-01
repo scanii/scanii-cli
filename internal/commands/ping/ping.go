@@ -12,8 +12,9 @@ import (
 
 type pingJSON struct {
 	profile.PlaceJSON
-	APIKey     string `json:"api_key"`
-	DurationMS int64  `json:"duration_ms"`
+	APIKey     *string               `json:"api_key"`
+	SignedIn   *profile.SignedInJSON `json:"signed_in"`
+	DurationMS int64                 `json:"duration_ms"`
 }
 
 // Command returns the ping cobra command.
@@ -27,14 +28,19 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(config.Endpoint, config.APIKey())
+			config.ShowHeader()
 
 			took, err := config.Ping(ctx, *profileName)
 			if err != nil {
 				return err
 			}
 			if terminal.IsJSON() {
-				return terminal.WriteJSON(pingJSON{PlaceJSON: config.Place(), APIKey: config.APIKey(), DurationMS: took.Milliseconds()})
+				key, signedIn := config.Who()
+				return terminal.WriteJSON(pingJSON{PlaceJSON: config.Place(), APIKey: key, SignedIn: signedIn, DurationMS: took.Milliseconds()})
+			}
+			if config.SignIn != nil {
+				terminal.Success("Connected in " + terminal.FormatDuration(took))
+				return nil
 			}
 			terminal.Success(fmt.Sprintf("Connected to %s in %s", config.Region(), terminal.FormatDuration(took)))
 			return nil

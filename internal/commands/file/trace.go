@@ -21,11 +21,11 @@ func traceCommand(ctx context.Context, profileName *string, perf *bool) *cobra.C
 		ArgAliases: []string{"id"},
 		RunE: func(_ *cobra.Command, args []string) error {
 
-			profile, err := profile2.Load(*profileName)
+			profile, err := profile2.LoadWithKey(*profileName, "files trace "+args[0])
 			if err != nil {
 				return err
 			}
-			terminal.AccountHeader(profile.Endpoint, profile.APIKey())
+			profile.ShowHeader()
 			c, err := profile.Client()
 			if err != nil {
 				return err
