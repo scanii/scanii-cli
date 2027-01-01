@@ -12,8 +12,13 @@
 ### Changed
 
 - Esc leaves the region question, as Ctrl+C does (#136).
-- When the API answers that there are too many requests, `sc files process` and `sc files async` wait as long as it asks, send fewer files at once and send the refused file again, up to 8 times in all. They say so on stderr, and stop trying again after 5 minutes in which no file got through. The file used to fail right away. Running the same command again scans every file again, not only the ones that failed, and uses credits again (#137).
 - Profile files are replaced in one step, so that a run that is stopped can't leave half a file, and new installs create their folder for you only (#139).
+
+## [1.16.1] — 2027-01-01
+
+### Changed
+
+- When the API answers that there are too many requests, `sc files process` and `sc files async` wait as long as it asks, send fewer files at once and send the refused file again, up to 8 times in all. They say so on stderr, and stop trying again after 5 minutes in which no file got through. The file used to fail right away. Running the same command again scans every file again, not only the ones that failed, and uses credits again (#137).
 
 ## [1.16.0] — 2026-12-30
 
