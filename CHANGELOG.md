@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.17.0] — 2027-01-01
+
 ### Added
 
 - `sc login` signs in with the browser, without an API key, and `sc logout` signs out. The sign-in is kept in the password store of the computer, or in the profile file on a Linux computer without one or with `--use-file`. A sign-in can scan files and get the results of its own scans; other commands say that they need a key (#139).
