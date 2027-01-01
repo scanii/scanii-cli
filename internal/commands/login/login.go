@@ -112,7 +112,7 @@ func login(ctx context.Context, name string, opts options) error {
 		place, err = e.Keep(ctx, place, in)
 		return err
 	})
-	defer done() // last, so that the person reads how it went while sc still answers the browser
+	cli.BeforeExit(done) // the person reads how it went while sc still answers the browser
 	if err != nil {
 		tidy(ctx, e)
 		return err

@@ -80,15 +80,29 @@ func (c *callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	select {
 	case <-c.ready:
 	case <-r.Context().Done():
+		// it's gone, so finish has no page to wait for
+		if c.isReady() {
+			c.sentOnce.Do(func() { close(c.sent) })
+		}
 		return
 	}
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer") // the address has the code in it
 	h.Set("Location", hosts.Portal+"/device/login/"+c.page)
+	h.Set("Content-Length", "0")
 	w.WriteHeader(http.StatusSeeOther)
 	if http.NewResponseController(w).Flush() == nil {
 		c.sentOnce.Do(func() { close(c.sent) })
+	}
+}
+
+func (c *callback) isReady() bool {
+	select {
+	case <-c.ready:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -102,9 +116,12 @@ func (c *callback) finish(page string) {
 	case <-time.After(2 * time.Second):
 	}
 	time.AfterFunc(Linger, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		// brief: a connection that a browser opened and never used would
+		// otherwise hold sc for as long as it is given
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
 		_ = c.server.Shutdown(ctx)
+		_ = c.server.Close()
 		close(c.stopped)
 	})
 }

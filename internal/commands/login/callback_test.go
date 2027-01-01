@@ -8,7 +8,7 @@ import (
 
 func TestCallbackTakesOneAnswer(t *testing.T) {
 	linger := Linger
-	Linger = 300 * time.Millisecond
+	Linger = time.Second
 	defer func() { Linger = linger }()
 	c, err := listen("thestate")
 	if err != nil {

@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- After `sc login`, a browser that asks for the page a second time gets it, where Safari could say that it can't connect to the server although the sign-in worked. `sc login` can take up to 3 seconds longer to end (#150).
+- After `sc login`, a browser that asks for the page a second time gets it. This is the likely, not proven, cause of Safari saying that it can't connect to the server after a sign-in that worked. `sc login` shows how it went as before, and ends about 3 seconds later (#150).
 
 ## [1.17.0] — 2027-01-01
 

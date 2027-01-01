@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"crypto/sha256"
@@ -388,6 +389,35 @@ func TestLoginAnswersABrowserThatAsksAgain(t *testing.T) {
 	done().mustSucceed(t)
 	if n := c.site.tokens(); n != 1 {
 		t.Errorf("%d sign-ins", n)
+	}
+}
+
+// The wait for the browser comes after sc has said how it went, an error too.
+func TestLoginSaysHowItWentBeforeItWaits(t *testing.T) {
+	c := newSignIns(t)
+	c.env = append(c.env, lingerEnv+"=3s")
+	cmd := c.command(t, "login", "--region", "us1")
+	cmd.Env = append(cmd.Env, c.env...)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	link := c.opened(t)
+	start := time.Now()
+	back(t, link, http.MethodGet, url.Values{"state": {link.Get("state")}, "error": {"access_denied"}}, "")
+	lines := bufio.NewScanner(stderr)
+	said := time.Duration(0)
+	for lines.Scan() {
+		if strings.Contains(lines.Text(), "Error:") {
+			said = time.Since(start)
+		}
+	}
+	_ = cmd.Wait()
+	if ended := time.Since(start); said == 0 || said > 2*time.Second || ended < 3*time.Second {
+		t.Errorf("said after %s, ended after %s", said, ended)
 	}
 }
 
