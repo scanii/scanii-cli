@@ -148,12 +148,13 @@ func (c *Profile) noteAnswer() func(*client.Response) {
 		if now == ended {
 			return
 		}
-		ended = now
 		e, err := edit(c.name, 0)
 		if err != nil {
 			return
 		}
 		defer e.Close()
+		// only a busy profile is worth another try
+		ended = now
 		if e.SignIn == nil || e.SignIn.Session != session {
 			return
 		}

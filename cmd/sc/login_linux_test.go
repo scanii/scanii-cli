@@ -527,6 +527,35 @@ func TestLoginAfterTheSignInEnded(t *testing.T) {
 	}
 }
 
+// What sc heard still counts while Scanii can't be reached, and an API key isn't
+// a sign-in, whatever the API says about it.
+func TestLoginAfterTheEndWhileScaniiIsDown(t *testing.T) {
+	c := newSignIns(t)
+	c.login(t).mustSucceed(t)
+	c.site.refuseWith(refusal{401, "unknown_token"})
+	c.sc(t, "ping").mustFail(t)
+	c.site.set(func() { c.site.refuse, c.site.down = nil, true })
+	go func() {
+		link := c.opened(t)
+		c.site.set(func() { c.site.down = false })
+		back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
+	}()
+	out, code := c.screen(t, c.env, nil, "login")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, out)
+	}
+	contains(t, out, "Signed in as Bob Smith")
+	lacks(t, out, "Sign in again?")
+	if got := c.kept(t); c.site.tokens() != 1 || len(got) != 1 || got[0] != "scut_token2" {
+		t.Errorf("%d tokens alive, the store has %q", c.site.tokens(), got)
+	}
+
+	c.createProfile(t, "work", "api-us1.scanii.com", "mykey:topsecret")
+	c.site.refuseWith(refusal{401, "unknown_token"})
+	out, _ = c.screen(t, c.env, [][2]string{{"[y/N] ", "\r"}}, "-p", "work", "login")
+	contains(t, out, "Replace the API key?", "Nothing changed.")
+}
+
 // Nothing but Scanii saying so ends a sign-in.
 func TestLoginAsksWhenTheSignInMayWork(t *testing.T) {
 	c := newSignIns(t)

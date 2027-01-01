@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/uvasoftware/scanii-cli/internal/client"
 	"github.com/uvasoftware/scanii-cli/internal/hosts"
 	"github.com/uvasoftware/scanii-cli/internal/passwords"
 	"github.com/uvasoftware/scanii-cli/internal/portal"
@@ -285,4 +286,119 @@ func TestSignInRegions(t *testing.T) {
 			t.Errorf("%s: got %s, %v", r.name, got, err)
 		}
 	}
+}
+
+// signedIn is the default profile with a sign-in that answer, the API, is asked
+// about.
+func signedIn(t *testing.T, answer http.HandlerFunc) (*Profile, *memoryStore) {
+	t.Helper()
+	store, _ := signInSite(t, http.StatusNoContent)
+	api := httptest.NewServer(answer)
+	old := hosts.API
+	hosts.API = api.URL
+	t.Cleanup(func() { api.Close(); hosts.API = old })
+	e := mustEdit(t)
+	signIn(t, e, "scut_a")
+	e.Close()
+	return mustLoad(t), store
+}
+
+func mustLoad(t *testing.T) *Profile {
+	t.Helper()
+	p, err := Load("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func answers(status int, code string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"error":"refused","code":"` + code + `"}`))
+	}
+}
+
+// Without a clear answer, what sc heard before counts.
+func TestSignInEndedWithoutAnAnswer(t *testing.T) {
+	for name, answer := range map[string]http.HandlerFunc{
+		"hangs up":     func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+		"down":         answers(502, ""),
+		"rate limited": answers(429, "too_many_requests"),
+		"not allowed":  answers(403, "not_allowed"),
+	} {
+		p, _ := signedIn(t, answer)
+		if p.SignInEnded(t.Context()) {
+			t.Errorf("%s: a sign-in that may work has ended", name)
+		}
+		p.SignIn.EndedAt = time.Now()
+		if !p.SignInEnded(t.Context()) {
+			t.Errorf("%s: a sign-in that ended works again", name)
+		}
+	}
+}
+
+func TestSignInEndedDoesNotWaitLong(t *testing.T) {
+	release := make(chan struct{})
+	p, _ := signedIn(t, func(http.ResponseWriter, *http.Request) { <-release })
+	timer := time.AfterFunc(4*checkTimeout, func() { close(release) })
+	defer func() {
+		if timer.Stop() {
+			close(release)
+		}
+	}()
+	start := time.Now()
+	if p.SignInEnded(t.Context()) {
+		t.Error("no answer ended the sign-in")
+	}
+	if took := time.Since(start); took > 3*checkTimeout {
+		t.Errorf("it waited %s", took)
+	}
+}
+
+func TestSignInWithoutItsTokenHasEnded(t *testing.T) {
+	p, store := signedIn(t, answers(200, ""))
+	if p.SignInEnded(t.Context()) {
+		t.Error("a sign-in that works has ended")
+	}
+	_ = store.Delete(p.SignIn.Token.Entry)
+	if !p.SignInEnded(t.Context()) {
+		t.Error("a sign-in without a token works")
+	}
+}
+
+func TestNoteAnswer(t *testing.T) {
+	p, _ := signedIn(t, answers(200, ""))
+	over := &client.Response{SignedInTo: "Acme Inc", StatusCode: 401, Code: "unknown_token"}
+	works, down := &client.Response{SignedInTo: "Acme Inc", StatusCode: 200}, &client.Response{SignedInTo: "Acme Inc", StatusCode: 503}
+	noted := func(want bool, when string) {
+		t.Helper()
+		if got := !mustLoad(t).SignIn.EndedAt.IsZero(); got != want {
+			t.Errorf("%s: ended is %v", when, got)
+		}
+	}
+	note := p.noteAnswer()
+
+	e := mustEdit(t)
+	note(over)
+	noted(false, "while another sc has the profile")
+	e.Close()
+	note(over)
+	noted(true, "once it's free")
+	note(down)
+	noted(true, "after an answer that says nothing")
+	note(works)
+	noted(false, "after it worked")
+
+	// an answer to the old token comes after a new sign-in
+	e = mustEdit(t)
+	if err := e.change(func() { e.SignIn.Session = "cli_2" }); err != nil {
+		t.Fatal(err)
+	}
+	if e.noteAnswer() != nil {
+		t.Error("the profile of an Editor would wait for its own lock")
+	}
+	e.Close()
+	note(over)
+	noted(false, "after a new sign-in")
 }

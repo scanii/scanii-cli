@@ -94,3 +94,27 @@ func TestRedirectsAreOnlyFollowedForReads(t *testing.T) {
 		t.Errorf("requests %q, want the redirect to be followed", got)
 	}
 }
+
+func TestOnlyScaniiEndsASignIn(t *testing.T) {
+	for _, tc := range []struct {
+		account string
+		status  int
+		code    string
+		want    bool
+	}{
+		{"Acme Inc", 401, "unknown_token", true},
+		{"Acme Inc", 401, "invalid_token", true},
+		{"Acme Inc", 403, "signed_out", true},
+		{"Acme Inc", 401, "", false},
+		{"Acme Inc", 401, "signed_out", false},
+		{"Acme Inc", 403, "invalid_token", false},
+		{"Acme Inc", 503, "unknown_token", false},
+		{"Acme Inc", 200, "", false},
+		{"", 401, "unknown_token", false}, // an API key
+	} {
+		r := Response{SignedInTo: tc.account, StatusCode: tc.status, Code: tc.code}
+		if got := r.SignInEnded(); got != tc.want {
+			t.Errorf("%+v: %v", tc, got)
+		}
+	}
+}
