@@ -35,9 +35,10 @@ var Second = time.Second
 type pace struct{ base, wait time.Duration }
 
 func newPace(seconds int) pace {
-	if seconds <= 0 || seconds > maxWait {
+	if seconds <= 0 {
 		seconds = defaultWait
 	}
+	seconds = min(seconds, maxWait)
 	base := time.Duration(seconds) * Second
 	return pace{base, base}
 }
