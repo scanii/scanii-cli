@@ -27,7 +27,7 @@ type Secret string
 func (Secret) String() string   { return "(hidden)" }
 func (Secret) GoString() string { return "(hidden)" }
 
-// SignIn is what the portal answers to a code. Token is the only copy there is.
+// SignIn is what the portal answers to an approved code. Token is the only copy there is.
 type SignIn struct {
 	Token   Secret    `json:"token"`
 	Session string    `json:"session"`
@@ -42,10 +42,28 @@ type SignIn struct {
 	} `json:"account"`
 }
 
-// RefusedError is the portal not accepting a code.
+// RefusedError is the portal not giving a sign-in for a code.
 type RefusedError struct{ Reason string }
 
 func (e *RefusedError) Error() string { return "the sign-in was refused: " + e.Reason }
+
+// DeniedError is a sign-in the person canceled, or may not have.
+type DeniedError struct {
+	// Reason is canceled, no_access, not_available or two_factor_required,
+	// and Account names the account of the last one, which may be blank.
+	Reason, Account string
+}
+
+func (e *DeniedError) Error() string { return "the sign-in was denied: " + e.Reason }
+
+var (
+	// ErrPending is a sign-in nobody has answered yet, and ErrSlowDown one
+	// asked about too often.
+	ErrPending  = errors.New("not approved yet")
+	ErrSlowDown = errors.New("asked too often")
+	// ErrExpired is a code that ran out of time.
+	ErrExpired = errors.New("the code expired")
+)
 
 // StatusError is any other answer that isn't a sign-in.
 type StatusError struct{ Status int }
@@ -74,20 +92,67 @@ func post(ctx context.Context, path string, form url.Values) (int, []byte, error
 	return resp.StatusCode, body, err
 }
 
-// Redeem trades a code for a sign-in. It is never repeated: a code that arrives
-// twice ends the session it made.
-func Redeem(ctx context.Context, code, verifier, port string) (*SignIn, error) {
-	status, body, err := post(ctx, "/device/token", url.Values{"code": {code}, "code_verifier": {verifier}, "port": {port}})
+// Code is what starts a sign-in: the person types UserCode at /device, while
+// sc asks for the answer with DeviceCode.
+type Code struct {
+	DeviceCode Secret `json:"device_code"`
+	UserCode   string `json:"user_code"`
+	// ExpiresIn and Interval are in seconds.
+	ExpiresIn int `json:"expires_in"`
+	Interval  int `json:"interval"`
+}
+
+// client is the name the portal knows sc by.
+const client = "scanii-cli"
+
+// RequestCode asks for a code (RFC 8628). account is the ID of the only
+// account to offer, or blank.
+func RequestCode(ctx context.Context, account string) (*Code, error) {
+	form := url.Values{"client_id": {client}}
+	if account != "" {
+		form.Set("account", account)
+	}
+	status, body, err := post(ctx, "/device/code", form)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, &StatusError{status}
+	}
+	var code Code
+	if json.Unmarshal(body, &code) != nil || code.DeviceCode == "" || code.UserCode == "" {
+		return nil, errors.New("its answer isn't a code")
+	}
+	return &code, nil
+}
+
+// Collect asks whether the person has approved the code, and answers with the
+// sign-in once they have. Besides ErrPending and ErrSlowDown, an error that
+// isn't a DeniedError, ErrExpired or a RefusedError may pass: ask again.
+func Collect(ctx context.Context, device Secret) (*SignIn, error) {
+	status, body, err := post(ctx, "/device/token", url.Values{
+		"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {string(device)}, "client_id": {client},
+	})
 	if err != nil {
 		return nil, err
 	}
 	if status != http.StatusOK {
 		var refused struct {
-			Error string `json:"error"`
+			Error   string `json:"error"`
+			Reason  string `json:"reason"`
+			Account string `json:"account_name"`
 		}
 		_ = json.Unmarshal(body, &refused)
 		switch refused.Error {
-		case "invalid_grant", "invalid_request", "access_denied":
+		case "authorization_pending":
+			return nil, ErrPending
+		case "slow_down", "too_many_requests":
+			return nil, ErrSlowDown
+		case "access_denied":
+			return nil, &DeniedError{refused.Reason, refused.Account}
+		case "expired_token":
+			return nil, ErrExpired
+		case "invalid_grant", "invalid_request":
 			return nil, &RefusedError{refused.Error}
 		}
 		return nil, &StatusError{status}
@@ -95,7 +160,8 @@ func Redeem(ctx context.Context, code, verifier, port string) (*SignIn, error) {
 	var in SignIn
 	if json.Unmarshal(body, &in) != nil || !strings.HasPrefix(string(in.Token), TokenPrefix) || in.Session == "" ||
 		in.Expires.IsZero() || in.User.Email == "" || in.Account.ID == "" {
-		return nil, errors.New("its answer isn't a sign-in")
+		// the portal gives a sign-in once, so asking again gets nothing
+		return nil, &RefusedError{"its answer isn't a sign-in"}
 	}
 	return &in, nil
 }

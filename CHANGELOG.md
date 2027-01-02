@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `sc login` shows a code to type at `www.scanii.com/device`, in a browser on any computer or phone, so it now works over SSH and in containers. Enter opens that page where there is a browser. It replaces signing in through a browser on the same computer, which stops working in earlier versions once Scanii turns the new way on.
+
 ## [1.17.1] — 2027-01-01
 
 ### Fixed

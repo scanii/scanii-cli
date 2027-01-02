@@ -160,9 +160,10 @@ sc login
 ```
 
 ```
-Opening your browser to sign in.
-If it doesn't open, open this link on this device:
-  https://www.scanii.com/device/login?...
+Your code: WDJB-MJHT
+It works once, for 15 minutes. Don't share it.
+
+Press Enter to open https://www.scanii.com/device and type it there.
 
 ✔ Signed in as Bob Smith (bob@example.com)
   Account:        Acme Inc
@@ -170,7 +171,7 @@ If it doesn't open, open this link on this device:
 ```
 
 - `sc login` and `sc logout` are about your default profile. Add `-p NAME` for another one, and [`sc profile select NAME`](#1-configure-a-profile) to use it from then on. After signing in to another profile, `sc login` shows both commands.
-- The browser has to be on this computer. In a container, over SSH or in a script, use an API key.
+- The browser can be on any computer or phone, so this works over SSH and in a container: open `https://www.scanii.com/device`, sign in and type the code. Only type a code that you got from your own terminal. In a script, use an API key.
 - When you're signed in, you can scan files and get the results of your own scans. Other commands, such as `sc account` and `sc auth-token`, need an API key, which can be in another profile: `sc -p NAME auth-token create`.
 - A sign-in ends after 30 days, or after 7 days without use. `sc logout` ends it right away, and so does the "Sign out" button in User Settings on the site.
 - With several accounts, the page in the browser asks which one, or pass its ID with `--account`. `--region us1` skips the question about the region, and so does signing in to the same account as last time in a terminal: `sc` uses the same region again and says so.

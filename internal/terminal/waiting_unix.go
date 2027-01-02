@@ -27,3 +27,7 @@ func inputWithin(in *os.File, wait time.Duration) bool {
 		}
 	}
 }
+
+// lineWithin reports whether there is a line to read before the time is up: a
+// terminal hands over nothing before Enter.
+func lineWithin(in *os.File, wait time.Duration) bool { return inputWithin(in, wait) }
