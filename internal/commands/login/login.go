@@ -3,12 +3,7 @@ package login
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -20,15 +15,8 @@ import (
 	"github.com/uvasoftware/scanii-cli/internal/terminal"
 )
 
-const (
-	// app is the name the site knows sc by.
-	app = "scanii-cli"
-	// browserTime is for signing in to the site and then answering the page, which
-	// can be answered for 10 minutes.
-	browserTime = 20 * time.Minute
-	// settleTime is how long a region can take to hear of a new token.
-	settleTime = 10 * time.Second
-)
+// settleTime is how long a region can take to hear of a new token.
+const settleTime = 10 * time.Second
 
 type options struct {
 	account, region string
@@ -58,7 +46,8 @@ func Command(ctx context.Context, profileName *string) *cobra.Command {
 		Use:   "login",
 		Short: "Sign in with your browser, without an API key",
 		Long: `Sign in with your browser, without an API key.
-You can scan files and get the results of your own scans. The browser has to be on this computer: in a container or on a remote server, use an API key.`,
+sc shows a code to type in a browser, on this computer or on any other: it works in a container and over SSH.
+You can scan files and get the results of your own scans.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error { return login(ctx, *profileName, opts) },
 	}
@@ -88,13 +77,6 @@ func login(ctx context.Context, name string, opts options) error {
 	if opts.region == "" && (terminal.IsJSON() || !terminal.CanAsk()) {
 		return terminal.NewMessage("this asks for a region, and there's nobody to ask. Add one, as in ", terminal.Command(profile.CommandFor(name, "login --region us1")), ".")
 	}
-	command := browser()
-	if command == nil {
-		return terminal.NewMessage("sc login needs a browser on this device, and there isn't one.").
-			Line(0, "In a container or on a remote server, use an API key instead:").
-			Line(2, terminal.Command(profile.CreateWithKeyHint(name)))
-	}
-
 	e, err := profile.Edit(name)
 	if err != nil {
 		return err
@@ -108,11 +90,10 @@ func login(ctx context.Context, name string, opts options) error {
 	if err != nil {
 		return err
 	}
-	in, done, err := throughBrowser(ctx, command, name, opts.account, func(in *portal.SignIn) error {
+	in, err := withCode(ctx, browser(), name, opts.account, func(in *portal.SignIn) error {
 		place, err = e.Keep(ctx, place, in)
 		return err
 	})
-	cli.BeforeExit(done) // the person reads how it went while sc still answers the browser
 	if err != nil {
 		tidy(ctx, e)
 		return err
@@ -197,102 +178,6 @@ func mayReplace(ctx context.Context, p *profile.Profile, name string) (bool, err
 		terminal.Print()
 	}
 	return ok, nil
-}
-
-// throughBrowser gets a sign-in from the person in the browser (RFC 8252, with
-// PKCE), and saves it with keep. The caller calls done when it is
-// about to end, to stop listening for the browser.
-func throughBrowser(ctx context.Context, command []string, name, account string, keep func(*portal.SignIn) error) (in *portal.SignIn, done func(), err error) {
-	state, verifier := rand.Text(), rand.Text()+rand.Text()
-	back, err := listen(state)
-	if err != nil {
-		return nil, func() {}, terminal.NewMessage("sc couldn't listen for the browser on this computer (", err, ").").
-			Line(0, "Use an API key instead:").
-			Line(2, terminal.Command(profile.CreateWithKeyHint(name)))
-	}
-
-	challenge := sha256.Sum256([]byte(verifier))
-	q := url.Values{
-		"app":                   {app},
-		"code_challenge":        {base64.RawURLEncoding.EncodeToString(challenge[:])},
-		"code_challenge_method": {"S256"},
-		"state":                 {state},
-		"port":                  {back.port()},
-	}
-	if account != "" {
-		q.Set("account", account)
-	}
-	link := hosts.Portal + "/device/login?" + q.Encode()
-	terminal.Print("Opening your browser to sign in.")
-	terminal.Print("If it doesn't open, open this link on this device:")
-	terminal.Print("  ", link)
-	terminal.Print()
-	open(command, link)
-
-	spinner := terminal.NewSpinner("Waiting for you to confirm in the browser (Ctrl+C to cancel)")
-	defer spinner.Stop()
-	select {
-	case answer := <-back.answers:
-		// between the two, a token is alive that nothing else knows of
-		release := cli.Hold()
-		in, page, err := redeem(ctx, answer, verifier, back.port(), name)
-		spinner.Stop()
-		if err == nil {
-			if err = keep(in); err != nil {
-				page = "canceled"
-			}
-		}
-		back.finish(page) // first, or a Ctrl+C that waited leaves the browser without a page
-		release()
-		return in, back.close, err
-	case <-time.After(browserTime):
-		return nil, back.close, terminal.NewMessage("sc didn't hear back from the browser in time.").
-			Line(0, "Run ", terminal.Command(profile.LoginHint(name)), " again and confirm in a browser on this computer, or use an API key.")
-	case <-ctx.Done():
-		return nil, back.close, ctx.Err()
-	}
-}
-
-// redeem turns the browser's answer into a sign-in, and names the page that tells
-// the person how it went.
-func redeem(ctx context.Context, answer returned, verifier, port, name string) (*portal.SignIn, string, error) {
-	seeBrowser := terminal.NewMessage("sign-in didn't finish. See your browser.")
-	switch answer.reason {
-	case "":
-	case "no_access":
-		return nil, "no-access", seeBrowser
-	case "not_available":
-		return nil, "not-available", seeBrowser
-	case "two_factor_required":
-		who := "your account requires"
-		if answer.account != "" {
-			who = answer.account + " requires"
-		}
-		return nil, "two-factor", terminal.NewMessage(who, " two-factor authentication. Set it up in your browser, then run ", terminal.Command(profile.LoginHint(name)), " again.")
-	default:
-		return nil, "canceled", seeBrowser
-	}
-	in, err := portal.Redeem(ctx, answer.code, verifier, port)
-	var refused *portal.RefusedError
-	switch {
-	case err == nil:
-		return in, "done", nil
-	case errors.As(err, &refused) && refused.Reason == "access_denied":
-		return nil, "no-access", seeBrowser
-	case errors.As(err, &refused):
-		return nil, "expired", seeBrowser
-	default:
-		return nil, "expired", terminal.NewMessage("couldn't finish the sign-in with ", hosts.Name(hosts.Portal), " (", reason(err), "), so nothing was saved. To try again, run ", terminal.Command(profile.LoginHint(name)), ".")
-	}
-}
-
-// reason is an error without the address of the request it's about.
-func reason(err error) error {
-	var failed *url.Error
-	if errors.As(err, &failed) {
-		return failed.Err
-	}
-	return err
 }
 
 // settle waits for the region to know the new token, which can take a moment. It

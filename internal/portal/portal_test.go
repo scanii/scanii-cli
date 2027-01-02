@@ -13,7 +13,7 @@ import (
 // A 307 would send the code or the token again, to wherever it points.
 func TestNoRedirects(t *testing.T) {
 	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		t.Errorf("another server got %s", r.FormValue("token")+r.FormValue("code"))
+		t.Errorf("another server got %s", r.FormValue("token")+r.FormValue("device_code"))
 	}))
 	defer other.Close()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +27,10 @@ func TestNoRedirects(t *testing.T) {
 	if err := SignOut(t.Context(), "scut_token"); err == nil {
 		t.Error("a redirect signs out")
 	}
-	if _, err := Redeem(t.Context(), "code", "verifier", "51234"); err == nil {
+	if _, err := RequestCode(t.Context(), ""); err == nil {
+		t.Error("a redirect gets a code")
+	}
+	if _, err := Collect(t.Context(), "device code"); err == nil {
 		t.Error("a redirect signs in")
 	}
 }

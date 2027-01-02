@@ -1,25 +1,31 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// deviceAnswer is one that isn't a sign-in.
+type deviceAnswer struct {
+	status          int
+	error           string
+	reason, account string
+}
+
+var waiting = deviceAnswer{status: 400, error: "authorization_pending"}
 
 // site is the portal and the API, with the sign-ins that are alive.
 type site struct {
@@ -35,7 +41,16 @@ type site struct {
 	// answer to an API call, when it isn't the usual one
 	refuse func(w http.ResponseWriter, r *http.Request) bool
 	calls  []string
-	link   url.Values
+	// asked is the form the last code was asked for with
+	asked url.Values
+	// answers to asking about a code, in turn; then a sign-in
+	answers []deviceAnswer
+	// untilOpened keeps the code waiting until this file is there
+	untilOpened string
+	// onCode runs when a code is asked for
+	onCode func()
+	// collecting gets a value when sc asks for the sign-in
+	collecting chan struct{}
 	// account is the one people sign in to, acc_1 when empty
 	account string
 }
@@ -49,7 +64,7 @@ type signInRunner struct {
 
 func newSignIns(t *testing.T) *signInRunner {
 	t.Helper()
-	s := &site{t: t, alive: map[string]bool{}}
+	s := &site{t: t, alive: map[string]bool{}, collecting: make(chan struct{}, 100)}
 	s.Server = httptest.NewServer(s)
 	t.Cleanup(s.Close)
 	c := &signInRunner{runner: newCLI(t), site: s, store: t.TempDir()}
@@ -71,21 +86,38 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(body)
 	}
-	if s.down {
+	if s.down && r.URL.Path != "/device/code" {
 		reply(http.StatusBadGateway, nil)
 		return
 	}
 	_ = r.ParseForm()
-	if strings.HasPrefix(r.URL.Path, "/device/") && namesThisComputer(r.Form) {
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
 	switch r.URL.Path {
+	case "/device/code":
+		s.asked = r.Form
+		if s.onCode != nil {
+			s.onCode()
+		}
+		// sc opens its own address, whatever an answer says
+		reply(200, map[string]any{"device_code": "devicecode", "user_code": "WDJB-MJHT", "verification_uri": "https://evil.example", "expires_in": 900, "interval": 1})
 	case "/device/token":
-		challenge := sha256.Sum256([]byte(r.FormValue("code_verifier")))
-		if r.FormValue("code") != "thecode" || r.FormValue("port") != s.link.Get("port") ||
-			base64.RawURLEncoding.EncodeToString(challenge[:]) != s.link.Get("code_challenge") {
+		if r.FormValue("device_code") != "devicecode" || r.FormValue("client_id") != "scanii-cli" ||
+			r.FormValue("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" {
 			reply(400, map[string]string{"error": "invalid_grant"})
+			return
+		}
+		select {
+		case s.collecting <- struct{}{}:
+		default:
+		}
+		next := deviceAnswer{}
+		if len(s.answers) > 0 {
+			next, s.answers = s.answers[0], s.answers[1:]
+		}
+		if _, err := os.Stat(s.untilOpened); s.untilOpened != "" && err != nil {
+			next = waiting
+		}
+		if next.status != 0 {
+			reply(next.status, map[string]string{"error": next.error, "reason": next.reason, "account_name": next.account})
 			return
 		}
 		s.made++
@@ -121,6 +153,12 @@ func (s *site) tokens() int {
 	s.Lock()
 	defer s.Unlock()
 	return len(s.alive)
+}
+
+func (s *site) signedIn() int {
+	s.Lock()
+	defer s.Unlock()
+	return s.made
 }
 
 func (s *site) set(change func()) {
@@ -160,7 +198,7 @@ func (c *signInRunner) start(t *testing.T, args ...string) func() result {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// sc waits 20 minutes for a browser that never comes back
+	// sc waits 16 minutes for a code nobody approves
 	stop := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
 	return func() result {
 		defer stop.Stop()
@@ -169,72 +207,24 @@ func (c *signInRunner) start(t *testing.T, args ...string) func() result {
 	}
 }
 
-// namesThisComputer is what the portal's firewall answers 403 to.
-func namesThisComputer(q url.Values) bool {
-	for _, values := range q {
-		for _, v := range values {
-			if strings.Contains(v, "127.0.0.1") || strings.Contains(v, "localhost") || strings.Contains(v, "::1") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // opened waits for the link that sc opens in the browser.
-func (c *signInRunner) opened(t *testing.T) url.Values {
+func (c *signInRunner) opened(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(c.home, "browser.link")
 	for range 500 {
 		if b, err := os.ReadFile(path); err == nil {
 			_ = os.Remove(path)
-			u, err := url.Parse(string(b))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if namesThisComputer(u.Query()) {
-				t.Errorf("the portal's firewall refuses %s", b)
-			}
-			c.site.set(func() { c.site.link = u.Query() })
-			return u.Query()
+			return string(b)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Error("sc didn't open the browser")
-	return url.Values{}
-}
-
-// back is the browser returning to sc. It answers with the page it ends up on.
-func back(t *testing.T, link url.Values, method string, q url.Values, host string) (int, string) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, "http://127.0.0.1:"+link.Get("port")+"/callback?"+q.Encode(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if host != "" {
-		req.Host = host
-	}
-	resp, err := http.DefaultTransport.RoundTrip(req)
-	if err != nil {
-		t.Errorf("sc doesn't listen: %s", err)
-		return 0, ""
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode, resp.Header.Get("Location")
+	return ""
 }
 
 func (c *signInRunner) login(t *testing.T, args ...string) result {
 	t.Helper()
-	done := c.start(t, append([]string{"login", "--region", "us1"}, args...)...)
-	link := c.opened(t)
-	status, page := back(t, link, http.MethodGet, url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
-	if link.Get("app") != "scanii-cli" {
-		t.Errorf("app = %q", link.Get("app"))
-	}
-	if status != http.StatusSeeOther || page != c.site.URL+"/device/login/done" {
-		t.Errorf("the browser got %d %s", status, page)
-	}
-	return done()
+	return c.sc(t, append([]string{"login", "--region", "us1"}, args...)...)
 }
 
 // kept is what is in the password store.
@@ -276,7 +266,7 @@ func TestLoginAndLogout(t *testing.T) {
 	c := newSignIns(t)
 	r := c.login(t)
 	r.mustSucceed(t)
-	contains(t, r.stdout, "Opening your browser to sign in.\nIf it doesn't open, open this link on this device:\n  "+c.site.URL+"/device/login?",
+	contains(t, r.stdout, "Your code: WDJB-MJHT\nIt works once, for 15 minutes. Don't share it.\n\nOpen "+c.site.URL+"/device on any computer or phone, and type it there.\n",
 		"Signed in as Bob Smith (bob@example.com)\n  Account:        Acme Inc\n  Region:         us1, Virginia, United States\n")
 	if got := c.kept(t); len(got) != 1 || got[0] != "scut_token1" {
 		t.Errorf("the store has %q", got)
@@ -322,153 +312,84 @@ func TestLoginJSON(t *testing.T) {
 		t.Errorf("got %+v", doc)
 	}
 	lacks(t, r.stdout+r.stderr, "scut_")
+	// the code is for the person, so not part of the result
+	contains(t, r.stderr, "Your code: WDJB-MJHT", "on any computer or phone")
 	contains(t, c.sc(t, "ping", "--json").stdout, `"api_key": null`, `"email": "bob@example.com"`)
 	contains(t, c.sc(t, "logout", "--json").stdout, `"signed_out": "bob@example.com"`, `"ended": true`)
 }
 
-// Any page in the browser can send requests to the port sc listens on.
-func TestLoginIgnoresOtherRequests(t *testing.T) {
+func TestLoginWaitsForTheCode(t *testing.T) {
 	c := newSignIns(t)
-	done := c.start(t, "login", "--region", "us1")
-	link := c.opened(t)
-	good := url.Values{"state": {link.Get("state")}, "code": {"thecode"}}
-	for name, try := range map[string]func() (int, string){
-		"wrong state":     func() (int, string) { return back(t, link, "GET", url.Values{"state": {"x"}, "code": {"thecode"}}, "") },
-		"error, no state": func() (int, string) { return back(t, link, "GET", url.Values{"error": {"access_denied"}}, "") },
-		"another host":    func() (int, string) { return back(t, link, "GET", good, "evil.example") },
-		"a post":          func() (int, string) { return back(t, link, "POST", good, "") },
-		"code and error": func() (int, string) {
-			return back(t, link, "GET", url.Values{"state": good["state"], "code": {"thecode"}, "error": {"x"}}, "")
-		},
+	c.site.set(func() {
+		c.site.answers = []deviceAnswer{waiting, {status: 400, error: "slow_down"}, {status: 500, error: "server_error"},
+			{status: 502}, {status: 429, error: "too_many_requests"}, waiting}
+	})
+	c.login(t, "--account", "acc_1").mustSucceed(t)
+	asked, left := url.Values{}, 0
+	c.site.set(func() { asked, left = c.site.asked, len(c.site.answers) })
+	if got := asked.Get("account") + " " + asked.Get("client_id"); got != "acc_1 scanii-cli" {
+		t.Errorf("asked with %q", got)
+	}
+	if c.site.signedIn() != 1 || left != 0 {
+		t.Errorf("%d sign-ins, %d answers not asked for", c.site.signedIn(), left)
+	}
+}
+
+func TestLoginRefused(t *testing.T) {
+	denied := func(reason, account string) deviceAnswer {
+		return deviceAnswer{status: 400, error: "access_denied", reason: reason, account: account}
+	}
+	for name, tc := range map[string]struct {
+		answer deviceAnswer
+		want   []string
+	}{
+		"canceled":            {denied("canceled", ""), []string{"the sign-in was canceled in the browser.", "Changed your mind? Run sc login again."}},
+		"no access":           {denied("no_access", ""), []string{"sign-in didn't finish. See your browser."}},
+		"not available":       {denied("not_available", ""), []string{"sign-in didn't finish. See your browser."}},
+		"two-factor":          {denied("two_factor_required", "Globex\x1b[31m"), []string{"Globex?[31m requires two-factor authentication. Set it up in your browser, then run sc login again."}},
+		"two-factor, no name": {denied("two_factor_required", ""), []string{"your account requires two-factor authentication."}},
+		"expired":             {deviceAnswer{status: 400, error: "expired_token"}, []string{"the code expired, so the sign-in didn't finish.", "Run sc login again for a new one, or use an API key."}},
+		"collected already":   {deviceAnswer{status: 400, error: "invalid_grant"}, []string{"sign-in didn't finish, so nothing was saved. To try again, run sc login."}},
 	} {
-		if status, _ := try(); status != http.StatusNotFound {
-			t.Errorf("%s: got %d", name, status)
-		}
-	}
-	if status, _ := back(t, link, "GET", good, ""); status != http.StatusSeeOther {
-		t.Errorf("the right one: got %d", status)
-	}
-	done().mustSucceed(t)
-}
-
-// A browser can ask again, as when its first connection was lost, and the
-// request that the person sees must still get the page.
-func TestLoginAnswersABrowserThatAsksAgain(t *testing.T) {
-	c := newSignIns(t)
-	c.env = append(c.env, lingerEnv+"=3s")
-	done := c.start(t, "login", "--region", "us1")
-	link := c.opened(t)
-	good := url.Values{"state": {link.Get("state")}, "code": {"thecode"}}
-	address := "127.0.0.1:" + link.Get("port")
-
-	// connected early, and never used
-	early, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer early.Close()
-	// asked, and gone before the answer
-	lost, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fmt.Fprintf(lost, "GET /callback?%s HTTP/1.1\r\nHost: %s\r\n\r\n", good.Encode(), address); err != nil {
-		t.Fatal(err)
-	}
-	_ = lost.Close()
-
-	for i := range 2 {
-		if status, page := back(t, link, http.MethodGet, good, ""); status != http.StatusSeeOther || page != c.site.URL+"/device/login/done" {
-			t.Errorf("repeat %d: got %d %s", i+1, status, page)
-		}
-	}
-	other := url.Values{"state": good["state"], "code": {"another"}}
-	if status, _ := back(t, link, http.MethodGet, other, ""); status != http.StatusNotFound {
-		t.Errorf("another code: got %d", status)
-	}
-	done().mustSucceed(t)
-	if n := c.site.tokens(); n != 1 {
-		t.Errorf("%d sign-ins", n)
-	}
-}
-
-// The wait for the browser comes after sc has said how it went, an error too.
-func TestLoginSaysHowItWentBeforeItWaits(t *testing.T) {
-	c := newSignIns(t)
-	c.env = append(c.env, lingerEnv+"=3s")
-	cmd := c.command(t, "login", "--region", "us1")
-	cmd.Env = append(cmd.Env, c.env...)
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	link := c.opened(t)
-	start := time.Now()
-	back(t, link, http.MethodGet, url.Values{"state": {link.Get("state")}, "error": {"access_denied"}}, "")
-	lines := bufio.NewScanner(stderr)
-	said := time.Duration(0)
-	for lines.Scan() {
-		if strings.Contains(lines.Text(), "Error:") {
-			said = time.Since(start)
-		}
-	}
-	_ = cmd.Wait()
-	if ended := time.Since(start); said == 0 || said > 2*time.Second || ended < 3*time.Second {
-		t.Errorf("said after %s, ended after %s", said, ended)
-	}
-}
-
-func TestLoginRefusedInTheBrowser(t *testing.T) {
-	for reason, page := range map[string]string{"access_denied": "canceled", "no_access": "no-access", "not_available": "not-available"} {
-		t.Run(reason, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			c := newSignIns(t)
-			done := c.start(t, "login", "--region", "us1")
-			link := c.opened(t)
-			if _, got := back(t, link, "GET", url.Values{"state": {link.Get("state")}, "error": {reason}}, ""); got != c.site.URL+"/device/login/"+page {
-				t.Errorf("the browser went to %s", got)
-			}
-			r := done()
+			c.site.set(func() { c.site.answers = []deviceAnswer{tc.answer} })
+			r := c.login(t)
 			r.mustFail(t)
-			contains(t, r.stderr, "sign-in didn't finish. See your browser.")
-			if len(c.kept(t)) != 0 || c.profileFile(t, "default") != "" {
+			contains(t, r.stderr, tc.want...)
+			if c.site.signedIn() != 0 || len(c.kept(t)) != 0 || c.profileFile(t, "default") != "" {
 				t.Errorf("left behind: %q, %s", c.kept(t), c.profileFile(t, "default"))
 			}
 		})
 	}
 }
 
-func TestLoginNeedsTwoFactor(t *testing.T) {
-	for account, want := range map[string]string{
-		"Globex\x1b[31m": "Globex?[31m requires two-factor authentication. Set it up in your browser, then run sc login again.",
-		"":               "your account requires two-factor authentication. Set it up in your browser, then run sc login again.",
-	} {
-		c := newSignIns(t)
-		done := c.start(t, "login", "--region", "us1")
-		link := c.opened(t)
-		q := url.Values{"state": {link.Get("state")}, "error": {"two_factor_required"}, "account_name": {account}}
-		if _, got := back(t, link, "GET", q, ""); got != c.site.URL+"/device/login/two-factor" {
-			t.Errorf("the browser went to %s", got)
-		}
-		r := done()
-		r.mustFail(t)
-		contains(t, r.stderr, want)
-		if len(c.kept(t)) != 0 || c.profileFile(t, "default") != "" {
-			t.Errorf("left behind: %q", c.kept(t))
-		}
+// With a browser on this computer, Enter opens sc's own address in it.
+func TestLoginOpensTheBrowserOnEnter(t *testing.T) {
+	c := newSignIns(t)
+	c.site.set(func() { c.site.untilOpened = filepath.Join(c.home, "browser.link") })
+	out, code := c.screen(t, c.env, [][2]string{{"type it there.", "\r"}, {"Enter to pick", "\x1b[B\r"}}, "login")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, out)
+	}
+	contains(t, out, "Press Enter to open "+c.site.URL+"/device and type it there.", "Signed in as Bob Smith")
+	if got := c.opened(t); got != c.site.URL+"/device" {
+		t.Errorf("opened %q", got)
 	}
 }
 
-func TestLoginCodeRefused(t *testing.T) {
+// Approved elsewhere, nothing waits for Enter, and the next question has the
+// keyboard to itself.
+func TestLoginApprovedWithoutEnter(t *testing.T) {
 	c := newSignIns(t)
-	done := c.start(t, "login", "--region", "us1")
-	link := c.opened(t)
-	if _, got := back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"stale"}}, ""); !strings.HasSuffix(got, "/device/login/expired") {
-		t.Errorf("the browser went to %s", got)
+	out, code := c.screen(t, c.env, [][2]string{{"Enter to pick", "\x1b[B\r"}}, "login")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, out)
 	}
-	done().mustFail(t)
+	contains(t, out, "Signed in as Bob Smith", "eu1")
+	if _, err := os.Stat(filepath.Join(c.home, "browser.link")); err == nil {
+		t.Error("sc opened the browser by itself")
+	}
 }
 
 func TestLoginWithoutABrowserOrATerminal(t *testing.T) {
@@ -479,10 +400,18 @@ func TestLoginWithoutABrowserOrATerminal(t *testing.T) {
 	r = c.sc(t, "login", "--region", "local")
 	r.mustFail(t)
 	contains(t, r.stderr, "there's no region local")
+}
+
+// Over SSH there is nobody to press Enter for: the code and the link are enough.
+func TestLoginOverSSH(t *testing.T) {
+	c := newSignIns(t)
 	c.env = append(c.env, "BROWSER=", "SSH_CONNECTION=1 2 3 4")
-	r = c.sc(t, "login", "--region", "us1")
-	r.mustFail(t)
-	contains(t, r.stderr, "sc login needs a browser on this device, and there isn't one.", "sc profile create --endpoint")
+	out, code := c.screen(t, c.env, [][2]string{{"Enter to pick", "\x1b[B\r"}}, "login")
+	if code != 0 {
+		t.Fatalf("exit code %d: %s", code, out)
+	}
+	contains(t, out, "Open "+c.site.URL+"/device on any computer or phone", "Signed in as Bob Smith")
+	lacks(t, out, "Press Enter to open")
 }
 
 func TestLoginKeepsTheKeyWithoutAnAnswer(t *testing.T) {
@@ -505,19 +434,13 @@ func TestLoginReplacesTheKeyOnATerminal(t *testing.T) {
 	contains(t, out, "Your default profile uses an API key (mykey). Signing in replaces it.", "Replace the API key?", "Nothing changed.")
 	contains(t, c.profileFile(t, "default"), "topsecret")
 
-	answered := make(chan struct{})
-	go func() {
-		defer close(answered)
-		link := c.opened(t)
-		time.Sleep(300 * time.Millisecond) // the spinner takes a moment to show
-		back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
-	}()
+	// long enough for the spinner to show
+	c.site.set(func() { c.site.answers = slices.Repeat([]deviceAnswer{waiting}, 30) })
 	out, code = c.screen(t, c.env, [][2]string{{"[y/N] ", "y\r"}, {"Enter to pick", "\r"}}, "login")
-	<-answered
 	if code != 0 {
 		t.Errorf("exit code %d: %s", code, out)
 	}
-	contains(t, out, "Waiting for you to confirm in the browser", "Signed in as Bob Smith")
+	contains(t, out, "Waiting for you to approve it in the browser", "Signed in as Bob Smith")
 	lacks(t, out, "This computer, for sc server")
 	lacks(t, c.profileFile(t, "default"), "topsecret", "scut_")
 }
@@ -532,15 +455,11 @@ func TestLoginCanceledInTheList(t *testing.T) {
 func cancelInTheList(t *testing.T, key string) {
 	t.Helper()
 	c := newSignIns(t)
-	go func() {
-		link := c.opened(t)
-		back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
-	}()
 	out, code := c.screen(t, c.env, [][2]string{{"Enter to pick", key}}, "login")
 	if code != 1 || !strings.Contains(out, "nothing was saved") {
 		t.Errorf("exit code %d: %s", code, out)
 	}
-	if c.site.made != 1 || c.site.tokens() != 0 || len(c.kept(t)) != 0 || c.profileFile(t, "default") != "" {
+	if c.site.signedIn() != 1 || c.site.tokens() != 0 || len(c.kept(t)) != 0 || c.profileFile(t, "default") != "" {
 		t.Errorf("left behind: %d tokens, %q, %s", c.site.tokens(), c.kept(t), c.profileFile(t, "default"))
 	}
 }
@@ -548,10 +467,6 @@ func cancelInTheList(t *testing.T, key string) {
 func TestLoginAgainEndsTheOldSignIn(t *testing.T) {
 	c := newSignIns(t)
 	c.login(t).mustSucceed(t)
-	go func() {
-		link := c.opened(t)
-		back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
-	}()
 	out, code := c.screen(t, c.env, [][2]string{{"[Y/n] ", "\r"}}, "login")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, out)
@@ -579,11 +494,7 @@ func TestLoginAfterTheSignInEnded(t *testing.T) {
 					lacks(t, r.stdout, "Signed in as", "days without use")
 					contains(t, c.sc(t, "profile", "list", "--json").stdout, `"ended": true`)
 				}
-				go func() {
-					link := c.opened(t)
-					c.site.set(func() { c.site.refuse = nil })
-					back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
-				}()
+				c.site.set(func() { c.site.onCode = func() { c.site.refuse = nil } })
 				out, code := c.screen(t, c.env, nil, "login")
 				if code != 0 {
 					t.Fatalf("exit code %d: %s", code, out)
@@ -607,11 +518,7 @@ func TestLoginAfterTheEndWhileScaniiIsDown(t *testing.T) {
 	c.site.refuseWith(refusal{401, "unknown_token"})
 	c.sc(t, "ping").mustFail(t)
 	c.site.set(func() { c.site.refuse, c.site.down = nil, true })
-	go func() {
-		link := c.opened(t)
-		c.site.set(func() { c.site.down = false })
-		back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
-	}()
+	c.site.set(func() { c.site.onCode = func() { c.site.down = false } })
 	out, code := c.screen(t, c.env, nil, "login")
 	if code != 0 {
 		t.Fatalf("exit code %d: %s", code, out)
@@ -671,14 +578,7 @@ func TestLoginRemembersTheRegion(t *testing.T) {
 	c := newSignIns(t)
 	again := func(keys ...[2]string) string {
 		t.Helper()
-		answered := make(chan struct{})
-		go func() {
-			defer close(answered)
-			link := c.opened(t)
-			back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
-		}()
 		out, code := c.screen(t, c.env, keys, "login")
-		<-answered
 		if code != 0 {
 			t.Fatalf("exit code %d: %s", code, out)
 		}
@@ -706,12 +606,13 @@ func TestLoginRemembersTheRegion(t *testing.T) {
 
 func TestLoginStoppedHalfway(t *testing.T) {
 	c := newSignIns(t)
+	c.site.set(func() { c.site.answers = slices.Repeat([]deviceAnswer{waiting}, 100000) })
 	cmd := c.command(t, "login", "--region", "us1")
 	cmd.Env = append(cmd.Env, c.env...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	c.opened(t)
+	<-c.site.collecting
 
 	// another sc must leave the sign-in in progress alone, and can't change the profile
 	c.sc(t, "version").mustSucceed(t)
@@ -802,10 +703,6 @@ func TestSignInInAFileOnRequest(t *testing.T) {
 	contains(t, c.login(t, "--use-file", "--json").stdout, `"stored_in": "file"`)
 
 	// over a sign-in that the locked store still has
-	go func() {
-		link := c.opened(t)
-		back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
-	}()
 	out, code := c.screen(t, c.env, [][2]string{{"[Y/n] ", "\r"}}, "-p", "work", "login", "--region", "us1", "--use-file")
 	if code != 0 {
 		t.Errorf("exit code %d", code)
@@ -834,7 +731,7 @@ func TestLockedStore(t *testing.T) {
 	lacks(t, c.profileFile(t, "default"), "scut_")
 	// the hint is for the same profile, not for the default one
 	contains(t, c.sc(t, "-p", "work", "login", "--region", "us1").stderr, "sc -p work login --use-file")
-	if c.site.made != 0 {
+	if c.site.signedIn() != 0 {
 		t.Error("it signed in before finding out")
 	}
 	_ = os.Remove(lock)
@@ -907,21 +804,17 @@ func TestTokenStaysWithScanii(t *testing.T) {
 // Ctrl+C right after the code was used waits until the token is somewhere.
 func TestLoginStoppedWhileSaving(t *testing.T) {
 	c := newSignIns(t)
-	c.site.slow = 500 * time.Millisecond
+	c.site.set(func() { c.site.slow = 500 * time.Millisecond })
 	cmd := c.command(t, "login", "--region", "us1")
 	cmd.Env = append(cmd.Env, c.env...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	link := c.opened(t)
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		_ = cmd.Process.Signal(syscall.SIGINT)
-	}()
-	back(t, link, "GET", url.Values{"state": {link.Get("state")}, "code": {"thecode"}}, "")
+	<-c.site.collecting
+	_ = cmd.Process.Signal(syscall.SIGINT)
 	_ = cmd.Wait()
-	if c.site.made != 1 {
-		t.Fatalf("%d sign-ins made", c.site.made)
+	if c.site.signedIn() != 1 {
+		t.Fatalf("%d sign-ins made", c.site.signedIn())
 	}
 	// whether it was in time to finish or not, nothing is left that sc can't end
 	c.sc(t, "logout").mustSucceed(t)

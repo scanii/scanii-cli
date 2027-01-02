@@ -41,10 +41,8 @@ func main() {
 		if !errors.Is(err, terminal.ErrShown) {
 			printError(err)
 		}
-		cli.RunBeforeExit()
 		os.Exit(1)
 	}
-	cli.RunBeforeExit()
 }
 
 // usesProfile reports whether a command needs to know which profile to use. The

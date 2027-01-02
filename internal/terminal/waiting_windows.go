@@ -33,6 +33,16 @@ type inputRecord struct {
 // The console also signals that a key was let go, or that the window got the focus.
 // Reading would then wait for the next key, so only characters count.
 func inputWithin(in *os.File, wait time.Duration) bool {
+	return keyWithin(in, wait, func(char uint16) bool { return char != 0 })
+}
+
+// lineWithin reports whether there is a line to read before the time is up: the
+// console signals every key, and reading before Enter would wait for it.
+func lineWithin(in *os.File, wait time.Duration) bool {
+	return keyWithin(in, wait, func(char uint16) bool { return char == '\r' })
+}
+
+func keyWithin(in *os.File, wait time.Duration, wanted func(uint16) bool) bool {
 	deadline := time.Now().Add(wait)
 	for {
 		var records [128]inputRecord
@@ -42,7 +52,7 @@ func inputWithin(in *os.File, wait time.Duration) bool {
 			return true
 		}
 		for _, r := range records[:n] {
-			if r.eventType == keyEvent && r.keyDown != 0 && r.char != 0 {
+			if r.eventType == keyEvent && r.keyDown != 0 && wanted(r.char) {
 				return true
 			}
 		}
